@@ -29,6 +29,6 @@ We will acknowledge receipt within 48 hours and work with you to coordinate a re
 
 ---
 
-## Privacy Guarantee
+## Privacy Architecture & Network Observation
 
-DocuReady executes all document processing, OCR, and validation entirely locally. No document text, image, or metadata is ever transmitted to external servers. Contributed code must maintain this strict zero-exfiltration constraint.
+DocuReady is designed as a local-first desktop application. Its document parsing, OCR and validation workflow is intended to run on the user's device rather than upload applicant documents to a cloud processing service. The repository contains privacy controls and tests, and the recorded network audit (`PRIVACY_NETWORK_AUDIT.md`) observed no connections in the processes visible to its sampling procedure during the captured test window (`NO_CONNECTIONS_OBSERVED_IN_RECORDED_SAMPLES`). That evidence is not a proof of zero network egress on every machine or across every process path. Do not interpret this statement as a certification or a guarantee of network isolation. Contributed code must maintain the offline-first, no-egress design intent.

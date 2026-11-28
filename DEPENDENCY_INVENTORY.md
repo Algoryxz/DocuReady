@@ -34,7 +34,7 @@ Extracted from `pyproject.toml` and bundled into `sidecar/dist/docuready_sidecar
 
 | Package Name | Pinned / Required Version | Resolved Version in Sidecar | License | Upstream Author / Project | Role in Architecture |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`pymupdf`** | `==2.1` | 1.24.1 / 1.24.10 (PyMuPDF) | **AGPLv3** | Artifex Software, Inc. | Core PDF parser, vector geometry extraction, bounding box coordinates, and raster page rendering. |
+| **`pymupdf`** | `==2.1` | `2.1` (verified via `pymupdf.__version__` and `ci-lock-py3.13.txt`) | **AGPLv3** | Artifex Software, Inc. | Core PDF parser, vector geometry extraction, bounding box coordinates, and raster page rendering. |
 | **`pydantic`** | `>=2.0.0` | 2.10.4 | MIT | Samuel Colvin & Pydantic contributors | Typed domain models, JSON schema serialization, strict field validation. |
 | **`pydantic-core`** | Transitive | 2.27.2 | MIT | Samuel Colvin & Pydantic contributors | Rust-accelerated core validation backend. |
 | **`pillow`** | `>=10.0.0` | 11.1.0 | HPND / MIT-like | Alex Clark & Pillow contributors | Image loading, format conversion, and DPI scaling for OCR. |
