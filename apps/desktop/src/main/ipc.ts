@@ -179,7 +179,7 @@ export class IpcHandlerRegistry {
           throw new Error("Invalid parameters: options object is required.");
         }
 
-        const { documentIds, schemeId, asOf } = options as CreatePacketOptions;
+        const { documentIds, schemeId, asOf, checkMode, documentType, groupId } = options as CreatePacketOptions;
         if (!Array.isArray(documentIds) || documentIds.length === 0) {
           throw new Error("Invalid parameters: documentIds must be a non-empty array.");
         }
@@ -190,13 +190,26 @@ export class IpcHandlerRegistry {
           }
         }
 
+        const resolvedMode =
+          checkMode === "single_document" || checkMode === "grouped_documents" || checkMode === "welfare_scheme"
+            ? checkMode
+            : "welfare_scheme";
         const scheme = typeof schemeId === "string" ? schemeId : "general_scholarship";
         const dateStr =
           typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/.test(asOf)
             ? asOf
             : undefined;
+        const docTypeStr = typeof documentType === "string" && documentType.trim() ? documentType.trim() : undefined;
+        const groupIdStr = typeof groupId === "string" && groupId.trim() ? groupId.trim() : undefined;
 
-        return await this.workspaceManager.createPacket(documentIds, scheme, dateStr);
+        return await this.workspaceManager.createPacket(
+          documentIds,
+          scheme,
+          dateStr,
+          resolvedMode,
+          docTypeStr,
+          groupIdStr
+        );
       }
     );
 
@@ -240,7 +253,9 @@ export class IpcHandlerRegistry {
           packet.workspaceDir,
           packetId,
           packet.asOf,
-          packet.schemeId
+          packet.schemeId,
+          packet.checkMode,
+          packet.documentType
         );
 
         // Concurrency guard: check if the packet was cancelled in flight

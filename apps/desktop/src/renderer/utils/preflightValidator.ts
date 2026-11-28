@@ -1,4 +1,5 @@
-import type { DocumentDescriptor } from "../../shared/types.ts";
+import type { CheckMode, DocumentDescriptor } from "../../shared/types.ts";
+import { getDocumentTypeById } from "./checkCatalogues.ts";
 import {
   type DocumentSlotRequirement,
   type SchemeDefinition,
@@ -13,6 +14,11 @@ export interface PreflightIssue {
   remediation?: string;
   documentId?: string;
   slot?: string;
+}
+
+export interface PreflightOptions {
+  checkMode?: CheckMode;
+  documentType?: string;
 }
 
 export interface PreflightReport {
@@ -34,18 +40,19 @@ const ALLOWED_EXTS = new Set(["pdf", "png", "jpg", "jpeg"]);
 
 export function runClientPreflight(
   documents: DocumentDescriptor[],
-  scheme: SchemeDefinition
+  scheme: SchemeDefinition | null,
+  options: PreflightOptions = {}
 ): PreflightReport {
+  const mode: CheckMode = options.checkMode ?? "welfare_scheme";
   const issues: PreflightIssue[] = [];
   let totalSize = 0;
 
-  const seenNames = new Map<string, string>(); // name -> docId
-  const seenSizes = new Map<number, string>(); // size -> docId
+  const seenNames = new Map<string, string>();
+  const seenSizes = new Map<number, string>();
 
   for (const doc of documents) {
     totalSize += doc.size;
 
-    // 1. File size checks
     if (doc.size === 0) {
       issues.push({
         id: `empty-${doc.id}`,
@@ -66,7 +73,6 @@ export function runClientPreflight(
       });
     }
 
-    // 2. Format checks
     const ext = doc.name.split(".").pop()?.toLowerCase() || "";
     if (!ALLOWED_EXTS.has(ext) && doc.fileType !== "pdf" && doc.fileType !== "png" && doc.fileType !== "jpeg") {
       issues.push({
@@ -79,7 +85,6 @@ export function runClientPreflight(
       });
     }
 
-    // 3. Duplicate checks
     if (seenNames.has(doc.name)) {
       issues.push({
         id: `dup-name-${doc.id}`,
@@ -107,7 +112,6 @@ export function runClientPreflight(
     }
   }
 
-  // 4. Packet size check
   if (totalSize > MAX_PACKET_SIZE) {
     issues.push({
       id: "oversize-packet",
@@ -118,38 +122,78 @@ export function runClientPreflight(
     });
   }
 
-  // 5. Scheme slot matching
-  const matchedSlots: Array<{
-    slot: DocumentSlotRequirement;
-    document: DocumentDescriptor;
-  }> = [];
-  const matchedSlotIds = new Set<string>();
-  const unmatchedDocuments: DocumentDescriptor[] = [];
+  const matchedSlots: Array<{ slot: DocumentSlotRequirement; document: DocumentDescriptor }> = [];
+  let missingMandatorySlots: DocumentSlotRequirement[] = [];
+  let unmatchedDocuments: DocumentDescriptor[] = [];
 
-  for (const doc of documents) {
-    const matchedSlot = matchDocumentToSlot(doc.name, scheme);
-    if (matchedSlot && !matchedSlotIds.has(matchedSlot.slot)) {
-      matchedSlots.push({ slot: matchedSlot, document: doc });
-      matchedSlotIds.add(matchedSlot.slot);
-    } else {
-      unmatchedDocuments.push(doc);
-    }
-  }
-
-  const missingMandatorySlots = scheme.slots.filter(
-    (s) => s.mandatory && !matchedSlotIds.has(s.slot)
-  );
-
-  if (missingMandatorySlots.length > 0 && documents.length > 0) {
-    for (const missing of missingMandatorySlots) {
+  if (mode === "single_document") {
+    if (documents.length > 1) {
       issues.push({
-        id: `missing-slot-${missing.slot}`,
-        type: "warning",
-        title: `Missing Slot: ${missing.label}`,
-        message: `Scheme requires '${missing.label}', but no matching document was identified.`,
-        remediation: `Upload ${missing.label} to prevent incomplete evaluation.`,
-        slot: missing.slot
+        id: "single-doc-multiple-files",
+        type: "error",
+        title: "Single Document Mode Accepts One File",
+        message: "Remove extra files or switch to Grouped Document Check.",
+        remediation: "Keep only one document in Single Document Check mode."
       });
+    }
+    const dtEntry = options.documentType ? getDocumentTypeById(options.documentType) : null;
+    if (!options.documentType || !dtEntry) {
+      issues.push({
+        id: "single-doc-type-required",
+        type: "error",
+        title: "Select Document Type",
+        message: "Choose a document type from the catalogue before running Single Document Check."
+      });
+    } else if (dtEntry.validationCapability === "unsupported") {
+      issues.push({
+        id: "single-doc-unsupported",
+        type: "info",
+        title: "Basic File & OCR Checks Only",
+        message: `'${dtEntry.label}' has no domain-specific validation rules; only file integrity and OCR legibility will be checked.`
+      });
+    }
+    unmatchedDocuments = [...documents];
+  } else if (mode === "grouped_documents") {
+    unmatchedDocuments = [...documents];
+  } else {
+    // welfare_scheme mode
+    if (!scheme) {
+      issues.push({
+        id: "unknown-scheme",
+        type: "error",
+        title: "Unknown or Unavailable Scheme",
+        message: "The selected welfare scheme ID is not in the governed catalogue.",
+        remediation: "Select a valid welfare scheme from the catalogue."
+      });
+      unmatchedDocuments = [...documents];
+    } else {
+      const matchedSlotIds = new Set<string>();
+      for (const doc of documents) {
+        const matchedSlot = matchDocumentToSlot(doc.name, scheme);
+        if (matchedSlot && !matchedSlotIds.has(matchedSlot.slot)) {
+          matchedSlots.push({ slot: matchedSlot, document: doc });
+          matchedSlotIds.add(matchedSlot.slot);
+        } else {
+          unmatchedDocuments.push(doc);
+        }
+      }
+
+      missingMandatorySlots = scheme.slots.filter(
+        (s) => s.mandatory && !matchedSlotIds.has(s.slot)
+      );
+
+      if (missingMandatorySlots.length > 0 && documents.length > 0) {
+        for (const missing of missingMandatorySlots) {
+          issues.push({
+            id: `missing-slot-${missing.slot}`,
+            type: "warning",
+            title: `Missing Slot: ${missing.label}`,
+            message: `Scheme requires '${missing.label}', but no matching document was identified.`,
+            remediation: `Upload ${missing.label} to prevent incomplete evaluation.`,
+            slot: missing.slot
+          });
+        }
+      }
     }
   }
 

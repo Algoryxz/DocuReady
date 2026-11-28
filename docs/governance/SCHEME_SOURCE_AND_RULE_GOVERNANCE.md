@@ -59,4 +59,4 @@ Every change to a threshold, required document, age limit, validity period, cate
 
 ## 6. Existing repository caveat
 
-The current `docs/04-VALIDATION/SCHEME_RULE_VERIFICATION.md` is dated 13 November 2026 and lists several scheme rules as VERIFIED. Treat that report as historical evidence until each operative rule has the full provenance fields above and has been rechecked against the source effective for the current cycle.
+The current `docs/04-VALIDATION/SCHEME_RULE_VERIFICATION.md` is dated 13 November 2026 and lists several scheme rules as VERIFIED. Treat that report as historical evidence until each operative rule has the full provenance fields above and has been rechecked against the source effective for the current cycle. Accordingly, `odisha_post_matric` is tagged `HUMAN_REVIEW_REQUIRED` and `general_scholarship` is tagged `SECONDARY_SOURCE_ONLY` in the governed desktop catalogue until 2026-27 Gazette/clause sign-off is recorded.
