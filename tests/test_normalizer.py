@@ -82,6 +82,55 @@ def test_name_normalization_and_comparison():
     assert res_empty["grade"] == MatchGrade.AMBIGUOUS
 
 
+def test_indic_and_mixed_script_name_normalization():
+    # Devanagari (Hindi) preserves virama, nukta, matras, and strips honorifics
+    assert normalize_name("श्री रमेश कुमार नायक") == "रमेश कुमार नायक"
+    assert normalize_name("प्रज्ञा  ज़ैदी") == "प्रज्ञा ज़ैदी"  # preserves virama (\u094D) & nukta (\u093C)
+    assert normalize_name("प्रज्ञा\u200D") == "प्रज्ञा"  # zero-width / punctuation stripped cleanly
+
+    # Odia preserves matras, virama, nukta, and strips honorifics
+    assert normalize_name("ଶ୍ରୀ ରମେଶ ନାୟକ") == "ରମେଶ ନାୟକ"
+    assert normalize_name("ସ୍ମୃତି ରଞ୍ଜନ ନାୟକ") == "ସ୍ମୃତି ରଞ୍ଜନ ନାୟକ"
+
+    # Mixed-script names preserve both scripts
+    assert normalize_name("रमेश Nayak") == "रमेश NAYAK"
+    assert normalize_name("ରମେଶ Nayak") == "ରମେଶ NAYAK"
+
+    # Same Indic name -> EXACT_MATCH PASS
+    res_hi = compare_names("रमेश कुमार नायक", "श्री रमेश कुमार नायक")
+    assert res_hi["status"] == "PASS"
+    assert res_hi["grade"] == MatchGrade.EXACT
+
+    # Distinct Indic given names with same surname -> CONFLICT FAIL
+    res_hi_diff = compare_names("रमेश नायक", "सुरेश नायक")
+    assert res_hi_diff["status"] == "FAIL"
+    assert res_hi_diff["grade"] == MatchGrade.CONFLICT
+
+    # Distinct Indic single-token vs multi-token -> REVIEW
+    res_or_single = compare_names("ରମେଶ", "ରମେଶ ନାୟକ")
+    assert res_or_single["status"] == "REVIEW"
+    assert res_or_single["grade"] == MatchGrade.AMBIGUOUS
+
+    # Cross-script transliteration (Hindi vs Latin, Odia vs Latin, Mixed vs Latin) -> REVIEW, never false EXACT_MATCH
+    res_cross_hi = compare_names("रमेश नायक", "Ramesh Nayak")
+    assert res_cross_hi["status"] == "REVIEW"
+    assert res_cross_hi["grade"] == MatchGrade.AMBIGUOUS
+    assert res_cross_hi["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
+
+    res_cross_or = compare_names("ରମେଶ ନାୟକ", "Ramesh Nayak")
+    assert res_cross_or["status"] == "REVIEW"
+    assert res_cross_or["grade"] == MatchGrade.AMBIGUOUS
+
+    res_mixed_mismatch = compare_names("रमेश Nayak", "Ramesh Nayak")
+    assert res_mixed_mismatch["status"] == "REVIEW"
+    assert res_mixed_mismatch["grade"] != MatchGrade.EXACT
+
+    # Adversarial: one side Indic, other empty/punctuation -> FAIL EMPTY_FIELD, never EXACT_MATCH
+    res_adv = compare_names("रमेश नायक", "---")
+    assert res_adv["status"] == "FAIL"
+    assert res_adv["type"] == "EMPTY_FIELD"
+
+
 def test_date_parsing_and_ambiguity():
     # Standard format
     dt, status, amb = parse_and_normalize_date("14/05/2003")
