@@ -82,9 +82,22 @@ export type AuditJobStatus =
   | "failed"
   | "cancelled";
 
+export interface LiveHighlightEvent {
+  field: string;
+  page: number | null;
+  bounding_box: [number, number, number, number] | null;
+  evidence_state: string;
+}
+
 export interface AuditProgress {
   jobId: string;
   stage: string;
+  substage?: "document_started" | "document_extracted" | string;
+  fileName?: string;
+  documentType?: string;
+  pageCount?: number;
+  extractionMethod?: string;
+  highlights?: LiveHighlightEvent[];
   completed: number;
   total: number;
   percent: number;
@@ -93,7 +106,7 @@ export interface AuditProgress {
 export interface EvidenceProvenanceDTO {
   document_type: string;
   file_name: string;
-  page_number: number;
+  page_number: number | null;
   bounding_box: [number, number, number, number] | null;
   raw_snippet: string;
   extracted_field: string;
@@ -110,7 +123,7 @@ export interface NormalizedEvidenceItem {
   field: string;
   documentType: string;
   fileName: string;
-  pageNumber: number;
+  pageNumber: number | null;
   boundingBox: [number, number, number, number] | null;
   rawSnippet: string;
   extractedField: string;
@@ -189,6 +202,7 @@ export interface AuditStatusResponse {
 export interface ExportReportOptions {
   packetId: string;
   format: "json" | "markdown";
+  outputPath?: string;
 }
 
 export interface ExportReportResult {
@@ -207,7 +221,8 @@ export interface DocuReadyBridge {
   readonly platform: string;
   readonly version: string;
   getEngineHealth(): Promise<EngineHealth>;
-  selectDocuments(): Promise<DocumentDescriptor[]>;
+  selectDocuments(explicitPaths?: string[]): Promise<DocumentDescriptor[]>;
+  loadSyntheticPacket(packetName: string): Promise<DocumentDescriptor[]>;
   createPacket(options: CreatePacketOptions): Promise<PacketDescriptor>;
   startAudit(packetId: string): Promise<AuditStatusResponse>;
   cancelAudit(packetId: string): Promise<AuditStatusResponse>;

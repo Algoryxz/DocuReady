@@ -10,7 +10,7 @@ export const MAX_PACKET_SIZE_BYTES = 200 * 1024 * 1024; // 200MB per packet
 export function getContentSecurityPolicy(isDevelopment: boolean): string {
   return [
     "default-src 'self'",
-    "script-src 'self'",
+    isDevelopment ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",

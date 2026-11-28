@@ -108,6 +108,17 @@ async function createMainWindow(): Promise<BrowserWindow> {
     if (targetUrl !== expectedEntry) event.preventDefault();
   });
 
+  window.webContents.on("did-fail-load", (_event, errorCode, errorDescription) => {
+    console.error(`[renderer:did-fail-load] (${errorCode}) ${errorDescription}`);
+    if (!window.isDestroyed()) {
+      window.show();
+    }
+  });
+
+  window.webContents.on("render-process-gone", (_event, details) => {
+    console.error(`[renderer:gone] reason=${details.reason} exitCode=${details.exitCode}`);
+  });
+
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     await window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {

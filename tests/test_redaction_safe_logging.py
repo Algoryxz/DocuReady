@@ -433,3 +433,30 @@ def test_cli_exit_code_mapping_across_outcomes():
         with pytest.raises(SystemExit) as exc64:
             cli_main()
         assert exc64.value.code == int(ExitCode.USAGE_ERROR)
+
+
+def test_markdown_and_json_export_redact_remediation_pii(tmp_path):
+    """Verify f.remediation PII is masked in both Markdown and JSON exports when redact=True."""
+    pipeline = AuditPipeline()
+    result, _ = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
+
+    uid = "9999 1111 2222"
+    phone_no = "+91 98765 43210"
+    bank_acc = "123456789012"
+    result.findings[0].remediation = (
+        f"Verify Aadhaar {uid}, phone {phone_no}, and bank account {bank_acc} before submission."
+    )
+
+    md_text = generate_readiness_summary_markdown(result, redact=True)
+    assert uid not in md_text
+    assert "98765 43210" not in md_text
+    assert bank_acc not in md_text
+    assert "XXXX-XXXX-2222" in md_text
+
+    json_path = tmp_path / "redacted_remediation.json"
+    export_audit_report_json(result, str(json_path), redact=True)
+    json_text = json_path.read_text(encoding="utf-8")
+    assert uid not in json_text
+    assert "98765 43210" not in json_text
+    assert bank_acc not in json_text
+    assert "XXXX-XXXX-2222" in json_text

@@ -21,8 +21,15 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
     return await ipcRenderer.invoke("engine:get-health");
   },
 
-  async selectDocuments(): Promise<DocumentDescriptor[]> {
-    return await ipcRenderer.invoke("documents:select");
+  async selectDocuments(explicitPaths?: string[]): Promise<DocumentDescriptor[]> {
+    return await ipcRenderer.invoke("documents:select", explicitPaths);
+  },
+
+  async loadSyntheticPacket(packetName: string): Promise<DocumentDescriptor[]> {
+    if (typeof packetName !== "string" || !packetName) {
+      throw new Error("loadSyntheticPacket requires a valid packetName string.");
+    }
+    return await ipcRenderer.invoke("packet:load-synthetic", packetName);
   },
 
   async getDocumentBinary(documentId: string): Promise<Uint8Array | null> {

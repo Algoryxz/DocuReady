@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import time
 from datetime import date, datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from docuready.domain.models import (
     DocumentType, ExtractedDocument, AuditResult, FindingStatus
 )
@@ -52,6 +52,7 @@ class AuditPipeline:
         packet_id: Optional[str] = None,
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Tuple_Audit:
         """
         Ingests all PDF documents in packet_dir, extracts fields with provenance,
@@ -79,16 +80,67 @@ class AuditPipeline:
 
         extracted_docs: Dict[DocumentType, ExtractedDocument] = {}
 
+        def _emit(payload: Dict[str, Any]) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(payload)
+                except Exception:
+                    pass
+
         if os.path.exists(packet_dir):
-            for file_name in os.listdir(packet_dir):
-                if file_name.lower().endswith(".pdf") or file_name.lower().endswith(".png") or file_name.lower().endswith(".jpg"):
-                    file_path = os.path.join(packet_dir, file_name)
-                    expected_type = type_mapping.get(file_name.lower())
-                    extracted = self.extractor.extract_document(file_path, expected_type=expected_type)
-                    target_slot = expected_type or extracted.doc_type
-                    extracted_docs[target_slot] = extracted
+            doc_files = sorted(
+                f for f in os.listdir(packet_dir)
+                if f.lower().endswith((".pdf", ".png", ".jpg", ".jpeg"))
+            )
+            doc_total = len(doc_files)
+            for idx, file_name in enumerate(doc_files, start=1):
+                file_path = os.path.join(packet_dir, file_name)
+                expected_type = type_mapping.get(file_name.lower())
+                _emit({
+                    "stage": "document_started",
+                    "file_name": file_name,
+                    "document_type": expected_type.value if expected_type else None,
+                    "doc_index": idx,
+                    "doc_total": doc_total,
+                })
+                extracted = self.extractor.extract_document(file_path, expected_type=expected_type)
+                target_slot = expected_type or extracted.doc_type
+                extracted_docs[target_slot] = extracted
+
+                # Privacy-safe highlight metadata only (no raw values or snippets)
+                highlights = []
+                for f in extracted.fields.values():
+                    prov = f.provenance
+                    highlights.append({
+                        "field": f.field_name,
+                        "page": prov.page_number if prov else None,
+                        "bounding_box": list(prov.bounding_box) if prov and prov.bounding_box else None,
+                        "evidence_state": (
+                            f.evidence_state.value
+                            if hasattr(f.evidence_state, "value")
+                            else str(f.evidence_state)
+                        ),
+                    })
+                _emit({
+                    "stage": "document_extracted",
+                    "file_name": file_name,
+                    "document_type": (
+                        extracted.doc_type.value
+                        if hasattr(extracted.doc_type, "value")
+                        else str(extracted.doc_type)
+                    ),
+                    "page_count": extracted.page_count,
+                    "extraction_method": extracted.extraction_method,
+                    "doc_index": idx,
+                    "doc_total": doc_total,
+                    "highlights": highlights,
+                })
 
         # Run validation
+        _emit({
+            "stage": "validation",
+            "doc_total": len(extracted_docs),
+        })
         logger.info("Extracted %d documents for packet %s", len(extracted_docs), pid)
         generation_ts = datetime.now().isoformat()
         audit_result = self.validator.validate_packet(

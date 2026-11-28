@@ -44,7 +44,12 @@ export function normalizeFindingsAndEvidence(
     if (findingEvidenceList.length > 0) {
       for (let eIdx = 0; eIdx < findingEvidenceList.length; eIdx++) {
         const ev = findingEvidenceList[eIdx];
-        const pageNum = typeof ev.page_number === "number" && ev.page_number > 0 ? ev.page_number : 1;
+        const pageNum =
+          typeof ev.page_number === "number" &&
+          Number.isInteger(ev.page_number) &&
+          ev.page_number > 0
+            ? ev.page_number
+            : null;
         const validBBox =
           Array.isArray(ev.bounding_box) &&
           ev.bounding_box.length === 4 &&
@@ -65,7 +70,7 @@ export function normalizeFindingsAndEvidence(
           extractedField: ev.extracted_field || finding.field,
           extractionMethod: ev.extraction_method || "NATIVE_VECTOR",
           ocrConfidence: typeof ev.ocr_confidence === "number" ? ev.ocr_confidence : null,
-          hasProvenance: Boolean(validBBox),
+          hasProvenance: Boolean(validBBox && pageNum !== null),
           matchGrade: finding.match_grade,
           reasonCode: finding.reason_code,
           remediation: finding.remediation,
@@ -74,7 +79,7 @@ export function normalizeFindingsAndEvidence(
 
         evidenceItems.push(item);
 
-        if (item.fileName) {
+        if (item.fileName && pageNum !== null) {
           if (!evidenceByDocumentAndPage[item.fileName]) {
             evidenceByDocumentAndPage[item.fileName] = {};
           }
@@ -101,7 +106,7 @@ export function normalizeFindingsAndEvidence(
         field: finding.field,
         documentType: docName || "UNKNOWN",
         fileName: "",
-        pageNumber: 1,
+        pageNumber: null,
         boundingBox: null,
         rawSnippet: "",
         extractedField: finding.field,

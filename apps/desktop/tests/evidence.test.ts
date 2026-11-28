@@ -202,3 +202,100 @@ test("filterFindings filters by status, search term, and sorts properly", () => 
   assert.strictEqual(sortedBySeverity[1].rule_id, "RULE-NAME-WARN");
   assert.strictEqual(sortedBySeverity[2].rule_id, "RULE-DOB-PASS");
 });
+
+
+test("normalizeFindingsAndEvidence preserves missing/invalid page numbers as null and keeps valid page numbers", () => {
+  const mockResult: RedactedAuditResult = {
+    packet_id: "pkt-page-prov",
+    scheme_name: "Test Scheme",
+    readiness_score: 70,
+    overall_status: "DEFECTS_FOUND",
+    summary_counts: { FAIL: 1 },
+    findings: [
+      {
+        rule_id: "RULE-PAGE-TEST",
+        rule_name: "Page Provenance Test",
+        status: "FAIL",
+        severity: "MAJOR",
+        penalty: 30,
+        field: "INCOME",
+        documents_involved: ["income_cert.pdf"],
+        evidence: [
+          {
+            document_type: "INCOME_CERT",
+            file_name: "income_cert.pdf",
+            page_number: null,
+            bounding_box: [10, 20, 100, 40],
+            raw_snippet: "missing page",
+            extracted_field: "income",
+            extraction_method: "NATIVE_VECTOR"
+          },
+          {
+            document_type: "INCOME_CERT",
+            file_name: "income_cert.pdf",
+            page_number: 0,
+            bounding_box: [10, 20, 100, 40],
+            raw_snippet: "zero page",
+            extracted_field: "income",
+            extraction_method: "NATIVE_VECTOR"
+          },
+          {
+            document_type: "INCOME_CERT",
+            file_name: "income_cert.pdf",
+            page_number: -3,
+            bounding_box: [10, 20, 100, 40],
+            raw_snippet: "negative page",
+            extracted_field: "income",
+            extraction_method: "NATIVE_VECTOR"
+          },
+          {
+            document_type: "INCOME_CERT",
+            file_name: "income_cert.pdf",
+            page_number: 2,
+            bounding_box: [10, 20, 100, 40],
+            raw_snippet: "valid page 2",
+            extracted_field: "income",
+            extraction_method: "NATIVE_VECTOR"
+          }
+        ]
+      },
+      {
+        rule_id: "RULE-UNLOCATED",
+        rule_name: "Unlocated Finding",
+        status: "MISSING",
+        severity: "FATAL",
+        penalty: 35,
+        field: "CASTE_CERT",
+        documents_involved: ["CASTE_CERT"],
+        evidence: []
+      }
+    ]
+  };
+
+  const normalized = normalizeFindingsAndEvidence(mockResult, []);
+  const items = normalized.evidenceItems;
+  assert.strictEqual(items.length, 5);
+
+  // Missing (null) -> pageNumber === null, hasProvenance === false
+  assert.strictEqual(items[0].pageNumber, null);
+  assert.strictEqual(items[0].hasProvenance, false);
+
+  // Invalid (0) -> pageNumber === null, hasProvenance === false
+  assert.strictEqual(items[1].pageNumber, null);
+  assert.strictEqual(items[1].hasProvenance, false);
+
+  // Invalid (-3) -> pageNumber === null, hasProvenance === false
+  assert.strictEqual(items[2].pageNumber, null);
+  assert.strictEqual(items[2].hasProvenance, false);
+
+  // Valid (2) -> pageNumber === 2, hasProvenance === true
+  assert.strictEqual(items[3].pageNumber, 2);
+  assert.strictEqual(items[3].hasProvenance, true);
+  assert.strictEqual(normalized.evidenceByDocumentAndPage["income_cert.pdf"][2].length, 1);
+  assert.strictEqual(normalized.evidenceByDocumentAndPage["income_cert.pdf"][1], undefined);
+
+  // Unlocated -> pageNumber === null, hasProvenance === false
+  assert.strictEqual(items[4].ruleId, "RULE-UNLOCATED");
+  assert.strictEqual(items[4].pageNumber, null);
+  assert.strictEqual(items[4].hasProvenance, false);
+});

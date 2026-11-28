@@ -294,3 +294,68 @@ test("Human Review UX: REVIEW/MANUAL_REVIEW & MISSING Taxonomy Normalization and
   assert.strictEqual(passOnly.length, 1);
   assert.strictEqual(passOnly[0].rule_id, "RULE-CASTE-01");
 });
+
+
+test("Desktop Workflow: SchemeId forwards end-to-end through packet creation and sidecar execution", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-scheme-"));
+  const workspaceManager = new WorkspaceManager(tempRoot);
+  await workspaceManager.initialize();
+
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const sidecarManager = new SidecarManager(tempRoot);
+  await sidecarManager.start();
+
+  try {
+    // Stage 4 documents (omitting caste_cert.pdf and residence_cert.pdf)
+    const cleanDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
+    const docIds: string[] = [];
+    for (const f of ["application_form.pdf", "income_cert.pdf", "marksheet.pdf", "bank_passbook.pdf"]) {
+      const doc = await workspaceManager.registerDocument(path.join(cleanDir, f));
+      assert.ok(doc);
+      docIds.push(doc.id);
+    }
+
+    const generalPacket = await workspaceManager.createPacket(
+      docIds,
+      "general_scholarship",
+      "2026-11-16"
+    );
+    assert.strictEqual(generalPacket.schemeId, "general_scholarship");
+    const generalStored = workspaceManager.getStoredPacket(generalPacket.packetId);
+    assert.ok(generalStored);
+
+    const generalAudit = await sidecarManager.executeAudit(
+      generalStored.workspaceDir,
+      generalPacket.packetId,
+      generalStored.asOf,
+      generalPacket.schemeId
+    );
+    assert.strictEqual(generalAudit.status, "completed");
+    assert.strictEqual(generalAudit.result?.scheme_name, "General Merit-cum-Means Baseline");
+    const generalMissing = (generalAudit.result?.findings || []).filter((f) => f.status === "MISSING");
+    assert.strictEqual(generalMissing.length, 0);
+
+    const odishaPacket = await workspaceManager.createPacket(
+      docIds,
+      "odisha_post_matric",
+      "2026-11-16"
+    );
+    const odishaStored = workspaceManager.getStoredPacket(odishaPacket.packetId);
+    assert.ok(odishaStored);
+
+    const odishaAudit = await sidecarManager.executeAudit(
+      odishaStored.workspaceDir,
+      odishaPacket.packetId,
+      odishaStored.asOf,
+      odishaPacket.schemeId
+    );
+    assert.strictEqual(odishaAudit.status, "completed");
+    assert.strictEqual(odishaAudit.result?.scheme_name, "Odisha Post-Matric Scholarship (SC/ST/OBC)");
+    const odishaMissing = (odishaAudit.result?.findings || []).filter((f) => f.status === "MISSING");
+    assert.ok(odishaMissing.length >= 2, "Odisha scheme must flag missing caste and residence certificates");
+  } finally {
+    await sidecarManager.shutdown();
+    await workspaceManager.clearAll();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});

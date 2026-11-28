@@ -314,6 +314,12 @@ export class SidecarManager extends EventEmitter {
         const progress: AuditProgress = {
           jobId: data.job_id,
           stage: data.stage || "processing",
+          ...(data.substage ? { substage: String(data.substage) } : {}),
+          ...(data.file_name ? { fileName: String(data.file_name) } : {}),
+          ...(data.document_type ? { documentType: String(data.document_type) } : {}),
+          ...(typeof data.page_count === "number" ? { pageCount: data.page_count } : {}),
+          ...(data.extraction_method ? { extractionMethod: String(data.extraction_method) } : {}),
+          ...(Array.isArray(data.highlights) ? { highlights: data.highlights } : {}),
           completed: data.completed || 0,
           total: data.total || 1,
           percent: Math.min(
@@ -434,7 +440,8 @@ export class SidecarManager extends EventEmitter {
   public async executeAudit(
     packetDir: string,
     packetId: string,
-    asOf: string
+    asOf: string,
+    schemeId?: string
   ): Promise<AuditStatusResponse> {
     const jobId = `audit-${crypto.randomUUID()}`;
     this.currentAuditJobId = jobId;
@@ -445,7 +452,8 @@ export class SidecarManager extends EventEmitter {
         {
           packet_dir: packetDir,
           packet_id: packetId,
-          as_of: asOf
+          as_of: asOf,
+          ...(schemeId ? { scheme_id: schemeId } : {})
         },
         120000 // 2 min timeout for packet audit
       );

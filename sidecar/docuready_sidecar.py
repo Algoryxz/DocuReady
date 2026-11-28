@@ -107,6 +107,49 @@ def _get_ocr_availability() -> bool:
         return False
 
 
+def _resolve_scheme_config(scheme_id: Any) -> Any:
+    from docuready.domain.models import DocumentType
+    from docuready.rules.validator import SchemeConfig
+
+    if scheme_id is None:
+        normalized = "odisha_post_matric"
+    elif isinstance(scheme_id, str) and scheme_id.strip():
+        normalized = scheme_id.strip()
+    else:
+        raise ValueError("scheme_id must be a non-empty string.")
+
+    registry = {
+        "odisha_post_matric": lambda: SchemeConfig(
+            name="Odisha Post-Matric Scholarship (SC/ST/OBC)",
+            target_state="ODISHA",
+            income_ceiling=250000.0,
+            mandatory_documents=[
+                DocumentType.INCOME_CERT,
+                DocumentType.CASTE_CERT,
+                DocumentType.RESIDENCE_CERT,
+                DocumentType.MARKSHEET,
+                DocumentType.BANK_PASSBOOK,
+                DocumentType.APPLICATION_FORM,
+            ],
+        ),
+        "general_scholarship": lambda: SchemeConfig(
+            name="General Merit-cum-Means Baseline",
+            target_state="ODISHA",
+            income_ceiling=250000.0,
+            mandatory_documents=[
+                DocumentType.APPLICATION_FORM,
+                DocumentType.INCOME_CERT,
+                DocumentType.MARKSHEET,
+                DocumentType.BANK_PASSBOOK,
+            ],
+        ),
+    }
+
+    if normalized not in registry:
+        raise ValueError(f"Unsupported scheme_id: {normalized}")
+    return registry[normalized]()
+
+
 def _handle(request: dict[str, Any]) -> dict[str, Any]:
     from docuready import __version__ as engine_version
     from docuready.pipeline import AuditPipeline
@@ -167,6 +210,7 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(as_of_value, str) or not as_of_value:
             raise ValueError("An explicit ISO date is required for deterministic audits.")
         effective_date = date.fromisoformat(as_of_value)
+        scheme_config = _resolve_scheme_config(params.get("scheme_id"))
 
         # Enforce packet document limits
         doc_files = [p for p in packet_dir.iterdir() if p.is_file() and not p.name.startswith(".")]
@@ -180,6 +224,9 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             if file_size == 0:
                 raise ValueError(f"Document '{doc_file.name}' is empty (0 bytes).")
 
+        doc_count = max(1, len(doc_files))
+        total_steps = doc_count + 3
+
         # Stage 1: Intake
         _write_frame(
             {
@@ -188,40 +235,64 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
                 "job_id": request_id,
                 "stage": "intake",
                 "completed": 1,
-                "total": 5,
+                "total": total_steps,
             }
         )
 
-        pipeline = AuditPipeline(as_of=effective_date)
+        pipeline = AuditPipeline(scheme_config=scheme_config, as_of=effective_date)
 
-        # Stage 2: Extraction
-        _write_frame(
-            {
-                "protocol": PROTOCOL_VERSION,
-                "event": "progress",
-                "job_id": request_id,
-                "stage": "extraction",
-                "completed": 2,
-                "total": 5,
-            }
-        )
+        def _on_pipeline_progress(ev: dict[str, Any]) -> None:
+            st = ev.get("stage", "extraction")
+            if st == "document_started":
+                idx = int(ev.get("doc_index", 1))
+                _write_frame(
+                    {
+                        "protocol": PROTOCOL_VERSION,
+                        "event": "progress",
+                        "job_id": request_id,
+                        "stage": "extraction",
+                        "substage": "document_started",
+                        "file_name": ev.get("file_name"),
+                        "document_type": ev.get("document_type"),
+                        "completed": 1 + idx - 1,
+                        "total": total_steps,
+                    }
+                )
+            elif st == "document_extracted":
+                idx = int(ev.get("doc_index", 1))
+                _write_frame(
+                    {
+                        "protocol": PROTOCOL_VERSION,
+                        "event": "progress",
+                        "job_id": request_id,
+                        "stage": "extraction",
+                        "substage": "document_extracted",
+                        "file_name": ev.get("file_name"),
+                        "document_type": ev.get("document_type"),
+                        "page_count": ev.get("page_count"),
+                        "extraction_method": ev.get("extraction_method"),
+                        "highlights": ev.get("highlights", []),
+                        "completed": 1 + idx,
+                        "total": total_steps,
+                    }
+                )
+            elif st == "validation":
+                _write_frame(
+                    {
+                        "protocol": PROTOCOL_VERSION,
+                        "event": "progress",
+                        "job_id": request_id,
+                        "stage": "validation",
+                        "completed": doc_count + 2,
+                        "total": total_steps,
+                    }
+                )
 
         result, extracted_docs = pipeline.load_and_audit_packet(
             str(packet_dir),
             packet_id=packet_id,
             as_of=effective_date,
-        )
-
-        # Stage 3: Validation
-        _write_frame(
-            {
-                "protocol": PROTOCOL_VERSION,
-                "event": "progress",
-                "job_id": request_id,
-                "stage": "validation",
-                "completed": 3,
-                "total": 5,
-            }
+            progress_callback=_on_pipeline_progress,
         )
 
         # Stage 4: Redaction & Canonical Formatting
@@ -234,8 +305,8 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
                 "event": "progress",
                 "job_id": request_id,
                 "stage": "completed",
-                "completed": 5,
-                "total": 5,
+                "completed": total_steps,
+                "total": total_steps,
             }
         )
         return {
@@ -310,6 +381,8 @@ def main() -> int:
                 code = "WORKSPACE_VIOLATION"
             elif "unsupported sidecar method" in exc_msg.lower():
                 code = "UNSUPPORTED_METHOD"
+            elif "unsupported scheme_id" in exc_msg.lower() or "scheme_id must be" in exc_msg.lower():
+                code = "UNSUPPORTED_SCHEME"
             elif "request frame must be a json object" in exc_msg.lower() or "request id" in exc_msg.lower():
                 code = "INVALID_REQUEST"
 

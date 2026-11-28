@@ -17,6 +17,8 @@ test("getContentSecurityPolicy returns strict sandbox directives", () => {
   assert.ok(devCsp.includes("frame-ancestors 'none'"));
 
   const prodCsp = getContentSecurityPolicy(false);
+  assert.ok(prodCsp.includes("script-src 'self';"));
+  assert.ok(!prodCsp.includes("script-src 'self' 'unsafe-inline'"));
   assert.ok(prodCsp.includes("connect-src 'self'"));
   assert.ok(!prodCsp.includes("localhost"));
 });

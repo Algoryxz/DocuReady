@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent } from "electron";
 import fs from "node:fs/promises";
+import path from "node:path";
 import type {
   AuditProgress,
   AuditStatusResponse,
@@ -58,27 +59,33 @@ export class IpcHandlerRegistry {
     // 2. Select Documents
     ipcMain.handle(
       "documents:select",
-      async (event): Promise<DocumentDescriptor[]> => {
+      async (event, explicitPaths?: unknown): Promise<DocumentDescriptor[]> => {
         this.validateSender(event);
 
-        const focusedWindow = BrowserWindow.getFocusedWindow();
-        const result = await dialog.showOpenDialog(focusedWindow || undefined as any, {
-          title: "Select Document Files",
-          properties: ["openFile", "multiSelections"],
-          filters: [
-            {
-              name: "Supported Documents (*.pdf, *.png, *.jpg, *.jpeg)",
-              extensions: ["pdf", "png", "jpg", "jpeg"]
-            }
-          ]
-        });
+        let filePaths: string[] = [];
+        if (Array.isArray(explicitPaths) && explicitPaths.every((p) => typeof p === "string")) {
+          filePaths = explicitPaths;
+        } else {
+          const focusedWindow = BrowserWindow.getFocusedWindow();
+          const result = await dialog.showOpenDialog(focusedWindow || undefined as any, {
+            title: "Select Document Files",
+            properties: ["openFile", "multiSelections"],
+            filters: [
+              {
+                name: "Supported Documents (*.pdf, *.png, *.jpg, *.jpeg)",
+                extensions: ["pdf", "png", "jpg", "jpeg"]
+              }
+            ]
+          });
 
-        if (result.canceled || result.filePaths.length === 0) {
-          return [];
+          if (result.canceled || result.filePaths.length === 0) {
+            return [];
+          }
+          filePaths = result.filePaths;
         }
 
         const descriptors: DocumentDescriptor[] = [];
-        for (const filePath of result.filePaths) {
+        for (const filePath of filePaths) {
           try {
             const descriptor = await this.workspaceManager.registerDocument(filePath);
             if (descriptor) {
@@ -86,6 +93,56 @@ export class IpcHandlerRegistry {
             }
           } catch (err) {
             console.warn(`[documents:select] Skipped '${filePath}':`, err);
+          }
+        }
+
+        return descriptors;
+      }
+    );
+
+    // 2a. Load Synthetic Demo Packet
+    ipcMain.handle(
+      "packet:load-synthetic",
+      async (event, packetName: unknown): Promise<DocumentDescriptor[]> => {
+        this.validateSender(event);
+
+        if (typeof packetName !== "string" || !packetName.startsWith("pkt_")) {
+          throw new Error("Invalid synthetic packet name.");
+        }
+
+        const possibleRoots = [
+          path.resolve(process.cwd(), "synthetic_data", packetName),
+          path.resolve(process.cwd(), "../../synthetic_data", packetName),
+          path.resolve(__dirname, "../../../../synthetic_data", packetName),
+          "C:\\Users\\smara\\Desktop\\DOCUREADY\\synthetic_data\\" + packetName
+        ];
+
+        let targetDir: string | null = null;
+        for (const r of possibleRoots) {
+          try {
+            const st = await fs.stat(r);
+            if (st.isDirectory()) {
+              targetDir = r;
+              break;
+            }
+          } catch {}
+        }
+
+        if (!targetDir) {
+          throw new Error(`Synthetic packet directory for '${packetName}' was not found.`);
+        }
+
+        const files = await fs.readdir(targetDir);
+        const descriptors: DocumentDescriptor[] = [];
+        for (const file of files) {
+          if (file.endsWith(".pdf") || file.endsWith(".png") || file.endsWith(".jpg")) {
+            const fullPath = path.join(targetDir, file);
+            try {
+              const desc = await this.workspaceManager.registerDocument(fullPath);
+              if (desc) descriptors.push(desc);
+            } catch (err) {
+              console.warn(`[packet:load-synthetic] Failed '${fullPath}':`, err);
+            }
           }
         }
 
@@ -182,7 +239,8 @@ export class IpcHandlerRegistry {
         const finalStatus = await this.sidecarManager.executeAudit(
           packet.workspaceDir,
           packetId,
-          packet.asOf
+          packet.asOf,
+          packet.schemeId
         );
 
         // Concurrency guard: check if the packet was cancelled in flight
@@ -258,7 +316,7 @@ export class IpcHandlerRegistry {
           throw new Error("Invalid export options.");
         }
 
-        const { packetId, format } = options as ExportReportOptions;
+        const { packetId, format, outputPath } = options as ExportReportOptions;
         if (typeof packetId !== "string") {
           throw new Error("Invalid packetId.");
         }
@@ -271,19 +329,23 @@ export class IpcHandlerRegistry {
         const result: RedactedAuditResult = statusResponse.result;
         const extension = format === "markdown" ? "md" : "json";
 
-        const focusedWindow = BrowserWindow.getFocusedWindow();
-        const saveDialog = await dialog.showSaveDialog(focusedWindow || undefined as any, {
-          title: `Export Audit Report (${format.toUpperCase()})`,
-          defaultPath: `docuready_report_${packetId}.${extension}`,
-          filters: [
-            format === "markdown"
-              ? { name: "Markdown (*.md)", extensions: ["md"] }
-              : { name: "JSON (*.json)", extensions: ["json"] }
-          ]
-        });
+        let targetPath = outputPath;
+        if (!targetPath) {
+          const focusedWindow = BrowserWindow.getFocusedWindow();
+          const saveDialog = await dialog.showSaveDialog(focusedWindow || undefined as any, {
+            title: `Export Audit Report (${format.toUpperCase()})`,
+            defaultPath: `docuready_report_${packetId}.${extension}`,
+            filters: [
+              format === "markdown"
+                ? { name: "Markdown (*.md)", extensions: ["md"] }
+                : { name: "JSON (*.json)", extensions: ["json"] }
+            ]
+          });
 
-        if (saveDialog.canceled || !saveDialog.filePath) {
-          return { ok: false, cancelled: true };
+          if (saveDialog.canceled || !saveDialog.filePath) {
+            return { ok: false, cancelled: true };
+          }
+          targetPath = saveDialog.filePath;
         }
 
         let content = "";
@@ -293,8 +355,8 @@ export class IpcHandlerRegistry {
           content = JSON.stringify(result, null, 2);
         }
 
-        await fs.writeFile(saveDialog.filePath, content, "utf-8");
-        return { ok: true, filePath: saveDialog.filePath };
+        await fs.writeFile(targetPath, content, "utf-8");
+        return { ok: true, filePath: targetPath };
       }
     );
 
@@ -384,7 +446,7 @@ export class IpcHandlerRegistry {
     lines.push(`## Statutory Notice & Disclaimer`);
     lines.push(``);
     lines.push(
-      `> **IMPORTANT NOTICE:** This report is an applicant-side clerical pre-flight check executed entirely on local hardware. DocuReady is an offline assistive tool and does NOT represent official government approval, statutory eligibility verification, or guaranteed admission/disbursement by any government authority or portal.`
+      `> **IMPORTANT NOTICE:** This report is an applicant-side clerical pre-flight check executed on local hardware. DocuReady is a local-processing assistive tool and does NOT represent official government approval, statutory eligibility verification, or guaranteed admission/disbursement by any government authority or portal.`
     );
     lines.push(``);
     lines.push(`## Findings Summary`);
@@ -438,7 +500,7 @@ export class IpcHandlerRegistry {
     }
 
     lines.push(`---`);
-    lines.push(`*Report compiled by DocuReady Offline Pre-Flight Engine. Zero applicant data transmitted.*`);
+    lines.push(`*Report compiled locally by DocuReady Pre-Flight Engine. Zero applicant data transmitted.*`);
     return lines.join("\n");
   }
 }

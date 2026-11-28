@@ -241,3 +241,139 @@ def test_audit_packet_full_synthetic_parity(tmp_path, monkeypatch) -> None:
                 assert isinstance(f["page"], int)
             if f["bounding_box"] is not None:
                 assert len(f["bounding_box"]) == 4
+
+
+def test_audit_packet_scheme_id_forwarding_and_validation(tmp_path, monkeypatch) -> None:
+    import shutil
+
+    managed = tmp_path / "managed_scheme"
+    packet = managed / "packet-4doc"
+    managed.mkdir()
+    packet.mkdir()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    src_clean = repo_root / "synthetic_data" / "pkt_01_clean"
+    for fname in ("application_form.pdf", "income_cert.pdf", "marksheet.pdf", "bank_passbook.pdf"):
+        shutil.copy2(src_clean / fname, packet / fname)
+
+    monkeypatch.setenv("DOCUREADY_WORKSPACE_ROOT", str(managed))
+
+    # 1. general_scholarship only requires those 4 documents
+    res_general = _handle(
+        {
+            "protocol": PROTOCOL_VERSION,
+            "id": "scheme-general",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(packet),
+                "packet_id": "SCHEME_GEN",
+                "as_of": "2026-11-16",
+                "scheme_id": "general_scholarship",
+            },
+        }
+    )
+    assert res_general["ok"] is True
+    audit_gen = res_general["result"]["audit"]
+    assert audit_gen["scheme_name"] == "General Merit-cum-Means Baseline"
+    missing_gen = [f for f in audit_gen["findings"] if f["status"] == "MISSING"]
+    assert len(missing_gen) == 0
+
+    # 2. odisha_post_matric requires caste_cert and residence_cert too
+    res_odisha = _handle(
+        {
+            "protocol": PROTOCOL_VERSION,
+            "id": "scheme-odisha",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(packet),
+                "packet_id": "SCHEME_ODI",
+                "as_of": "2026-11-16",
+                "scheme_id": "odisha_post_matric",
+            },
+        }
+    )
+    assert res_odisha["ok"] is True
+    audit_odi = res_odisha["result"]["audit"]
+    assert audit_odi["scheme_name"] == "Odisha Post-Matric Scholarship (SC/ST/OBC)"
+    missing_odi = [f for f in audit_odi["findings"] if f["status"] == "MISSING"]
+    assert len(missing_odi) >= 2
+
+    # 3. Unsupported scheme_id is rejected via stdio protocol error mapping
+    req = json.dumps(
+        {
+            "protocol": PROTOCOL_VERSION,
+            "id": "scheme-bad",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(packet),
+                "packet_id": "SCHEME_BAD",
+                "as_of": "2026-11-16",
+                "scheme_id": "nonexistent_scheme",
+            },
+        }
+    ).encode("utf-8") + b"\n"
+
+    class _MockStdin:
+        def __init__(self, data: bytes) -> None:
+            self.buffer = io.BytesIO(data)
+
+    monkeypatch.setattr(sys, "stdin", _MockStdin(req))
+    out_capture = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out_capture)
+    monkeypatch.setattr(sys.stdout, "flush", lambda: None)
+
+    assert main() == 0
+    frame = json.loads(out_capture.getvalue().strip())
+    assert frame["ok"] is False
+    assert frame["error"]["code"] == "UNSUPPORTED_SCHEME"
+
+
+def test_audit_packet_emits_privacy_safe_live_progress_events(tmp_path, monkeypatch) -> None:
+    import shutil
+
+    managed = tmp_path / "managed_live"
+    packet = managed / "packet-live"
+    managed.mkdir()
+    packet.mkdir()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    src_clean = repo_root / "synthetic_data" / "pkt_01_clean"
+    for fname in ("application_form.pdf", "income_cert.pdf"):
+        shutil.copy2(src_clean / fname, packet / fname)
+
+    monkeypatch.setenv("DOCUREADY_WORKSPACE_ROOT", str(managed))
+    frames: list[dict] = []
+    monkeypatch.setattr("sidecar.docuready_sidecar._write_frame", lambda p: frames.append(p))
+
+    res = _handle(
+        {
+            "protocol": PROTOCOL_VERSION,
+            "id": "live-prog-1",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(packet),
+                "packet_id": "LIVE_PKT",
+                "as_of": "2026-11-16",
+                "scheme_id": "general_scholarship",
+            },
+        }
+    )
+    assert res["ok"] is True
+
+    stages = [f.get("stage") for f in frames if f.get("event") == "progress"]
+    assert "intake" in stages
+    assert "extraction" in stages
+    assert "validation" in stages
+    assert "completed" in stages
+
+    extracted_frames = [
+        f for f in frames
+        if f.get("event") == "progress" and f.get("substage") == "document_extracted"
+    ]
+    assert len(extracted_frames) == 2
+    for ef in extracted_frames:
+        assert ef.get("file_name") in ("application_form.pdf", "income_cert.pdf")
+        for hl in ef.get("highlights", []):
+            assert set(hl.keys()) == {"field", "page", "bounding_box", "evidence_state"}
+            assert "raw_value" not in hl
+            assert "raw_snippet" not in hl
