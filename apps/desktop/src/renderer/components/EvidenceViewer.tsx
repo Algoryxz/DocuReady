@@ -389,6 +389,13 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
                   src={imageUrl}
                   alt={document.name}
                   className="raster-doc-img"
+                  onLoad={(e) => {
+                    const imgEl = e.currentTarget;
+                    const natW = imgEl.naturalWidth || 595;
+                    const natH = imgEl.naturalHeight || 842;
+                    setPageSize({ width: natW, height: natH });
+                    setViewportDims({ width: natW * scale, height: natH * scale });
+                  }}
                   style={{
                     transform: `scale(${scale}) rotate(${pageRotation}deg)`,
                     transformOrigin: "top left"

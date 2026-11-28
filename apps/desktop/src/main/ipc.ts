@@ -254,6 +254,44 @@ export class IpcHandlerRegistry {
       }
     );
 
+    // 4b. Targeted Document Replacement & Re-Audit (A7)
+    ipcMain.handle(
+      "packet:replace-document",
+      async (event, options: unknown): Promise<AuditStatusResponse> => {
+        this.validateSender(event);
+        if (!options || typeof options !== "object") {
+          throw new Error("Invalid replace-document payload.");
+        }
+        const { packetId, slot, documentId, reason } = options as {
+          packetId?: unknown;
+          slot?: unknown;
+          documentId?: unknown;
+          reason?: unknown;
+        };
+        if (typeof packetId !== "string" || !packetId.startsWith("pkt-")) {
+          throw new Error("Invalid packetId parameter.");
+        }
+        if (typeof slot !== "string" || !slot.trim()) {
+          throw new Error("Invalid slot parameter.");
+        }
+        if (typeof documentId !== "string" || !documentId.trim()) {
+          throw new Error("Invalid documentId parameter.");
+        }
+        const staged = await this.workspaceManager.stageReplacementDocument(packetId, documentId);
+        const finalStatus = await this.sidecarManager.executeReplacement(
+          staged.workspaceDir,
+          packetId,
+          slot.trim(),
+          staged.stagedFileName,
+          staged.asOf,
+          staged.schemeId,
+          typeof reason === "string" ? reason : undefined
+        );
+        this.auditResults.set(packetId, finalStatus);
+        return finalStatus;
+      }
+    );
+
     // 5. Cancel Audit
     ipcMain.handle(
       "audit:cancel",
@@ -407,6 +445,7 @@ export class IpcHandlerRegistry {
       // Cancel any running sidecar jobs and clear caches
       try {
         await this.sidecarManager.cancelAudit("all");
+        await this.sidecarManager.clearSession();
       } catch {
         // Ignore cancellation errors on session clear
       }

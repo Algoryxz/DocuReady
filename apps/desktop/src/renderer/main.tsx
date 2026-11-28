@@ -12,13 +12,17 @@ import "@fontsource/source-sans-3/700.css";
 import { normalizeFindingsAndEvidence } from "../shared/evidence.ts";
 import type {
   AuditProgress,
+  AuditRunRecordDTO,
   AuditStatusResponse,
   DiagnosticReport,
   DocumentDescriptor,
+  DuplicateSummaryDTO,
   EngineHealth,
+  EvidenceGraphDTO,
   NormalizedEvidenceItem,
   PacketDescriptor,
-  RedactedAuditResult
+  RedactedAuditResult,
+  RunComparisonDTO
 } from "../shared/types.ts";
 import { ResultsExperience } from "./components/ResultsExperience.tsx";
 import { DocumentReviewView } from "./components/DocumentReviewView.tsx";
@@ -81,6 +85,10 @@ function App(): React.JSX.Element {
   const [auditStatus, setAuditStatus] = useState<string>("idle");
   const [progress, setProgress] = useState<AuditProgress | null>(null);
   const [auditResult, setAuditResult] = useState<RedactedAuditResult | null>(null);
+  const [evidenceGraph, setEvidenceGraph] = useState<EvidenceGraphDTO | null>(null);
+  const [duplicates, setDuplicates] = useState<DuplicateSummaryDTO | null>(null);
+  const [auditHistory, setAuditHistory] = useState<AuditRunRecordDTO[]>([]);
+  const [runComparison, setRunComparison] = useState<RunComparisonDTO | null>(null);
   const [previousScore, setPreviousScore] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
@@ -285,6 +293,32 @@ function App(): React.JSX.Element {
       const selected = await window.docureadyDesktop.selectDocuments();
       if (selected.length === 0) return;
       const newDoc = selected[0];
+      const matchedSlot = matchDocumentToSlot(docToReplace.name, currentScheme)?.slot;
+
+      if (auditResult && currentPacket && matchedSlot && typeof window.docureadyDesktop.replaceDocument === "function") {
+        setPreviousScore(auditResult.readiness_score);
+        setAuditStatus("running");
+        setDocuments((prev) => prev.map((d) => (d.id === docToReplace.id ? newDoc : d)));
+        setActiveDocumentId(newDoc.id);
+        const repRes = await window.docureadyDesktop.replaceDocument({
+          packetId: currentPacket.packetId,
+          slot: matchedSlot,
+          documentId: newDoc.id,
+          reason: "Replaced in desktop review"
+        });
+        if (repRes.status === "completed" && repRes.result) {
+          setAuditStatus("completed");
+          setAuditResult(repRes.result);
+          setEvidenceGraph(repRes.evidenceGraph ?? null);
+          setDuplicates(repRes.duplicates ?? null);
+          setAuditHistory(repRes.auditHistory ?? []);
+          setRunComparison(repRes.comparison ?? null);
+          return;
+        } else if (repRes.error) {
+          setErrorMessage(repRes.error.message);
+        }
+      }
+
       if (auditResult) {
         setPreviousScore(auditResult.readiness_score);
         setAuditResult(null);
@@ -339,6 +373,10 @@ function App(): React.JSX.Element {
       if (response.status === "completed" && response.result) {
         setAuditStatus("completed");
         setAuditResult(response.result);
+        setEvidenceGraph(response.evidenceGraph ?? null);
+        setDuplicates(response.duplicates ?? null);
+        setAuditHistory(response.auditHistory ?? []);
+        setRunComparison(response.comparison ?? null);
 
         const entry: SavedCheckSummary = {
           packetId: packet.packetId,
@@ -836,6 +874,24 @@ function App(): React.JSX.Element {
                     </div>
                   )}
 
+                  {preflight.issues.length > 0 && (
+                    <div className="missing-note" role="status" style={{ marginTop: "8px", borderLeftColor: "var(--ox-blood, #704C43)" }}>
+                      <strong>Preflight Notices:</strong>{" "}
+                      {preflight.issues.map((iss) => iss.title).join(" · ")}
+                    </div>
+                  )}
+
+                  <div style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px", fontSize: "0.875rem" }}>
+                    <label htmlFor="as-of-date-input"><strong>Audit reference date (as-of):</strong></label>
+                    <input
+                      id="as-of-date-input"
+                      type="date"
+                      value={asOfDate}
+                      onChange={(e) => setAsOfDate(e.target.value)}
+                      style={{ fontFamily: "var(--font-mono, monospace)", padding: "4px 8px", border: "1px solid var(--stone, #A69A84)", borderRadius: "4px" }}
+                    />
+                  </div>
+
                   <div style={{ marginTop: "28px", display: "flex", alignItems: "center", gap: "16px" }}>
                     <button
                       type="button"
@@ -863,6 +919,10 @@ function App(): React.JSX.Element {
               documents={documents}
               evidenceItems={normalizedData.evidenceItems}
               previousScore={previousScore}
+              evidenceGraph={evidenceGraph}
+              duplicates={duplicates}
+              auditHistory={auditHistory}
+              runComparison={runComparison}
               onInspectDocument={handleSelectFindingForReview}
               onOpenComparison={() => setScreen("comparison")}
               onReplaceDocumentByName={handleReplaceByName}

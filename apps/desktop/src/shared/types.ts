@@ -165,13 +165,109 @@ export interface DocumentFieldSummary {
   page: number | null;
   bounding_box: [number, number, number, number] | null;
   extraction_method: string;
+  calibrated_confidence?: number;
+  is_uncertain?: boolean;
+  uncertainty_reason?: string | null;
 }
 
 export interface ExtractedDocumentSummary {
   document_type: string;
+  status?: string;
+  status_reason?: string | null;
   page_count: number;
   extraction_method: string;
+  mean_ocr_confidence?: number | null;
   fields: DocumentFieldSummary[];
+}
+
+export interface EvidenceGraphNodeDTO {
+  id: string;
+  type: string;
+  label: string;
+  document_type?: string | null;
+  page_number?: number | null;
+  field_name?: string | null;
+  status?: string | null;
+  confidence?: number | null;
+}
+
+export interface EvidenceGraphEdgeDTO {
+  id: string;
+  type: string;
+  source: string;
+  target: string;
+  document_type?: string | null;
+  page_number?: number | null;
+  field_name?: string | null;
+  confidence?: number | null;
+  uncertainty_reason?: string | null;
+  basis: string;
+}
+
+export interface EvidenceGraphDTO {
+  run_id: string;
+  node_counts: Record<string, number>;
+  edge_counts: Record<string, number>;
+  nodes: EvidenceGraphNodeDTO[];
+  edges: EvidenceGraphEdgeDTO[];
+}
+
+export interface DuplicateMatchDTO {
+  kind: string;
+  doc_a: string;
+  doc_b: string;
+  page_a?: number | null;
+  page_b?: number | null;
+  similarity: number;
+  is_duplicate: boolean;
+  basis: string;
+}
+
+export interface DuplicateSummaryDTO {
+  duplicate_count: number;
+  template_distinction_count: number;
+  matches: DuplicateMatchDTO[];
+}
+
+export interface DocumentReplacementEventDTO {
+  event_id: string;
+  packet_id: string;
+  run_id: string;
+  parent_run_id: string;
+  slot: string;
+  old_doc_id: string;
+  new_doc_id: string;
+  old_file_name: string;
+  new_file_name: string;
+  reason: string;
+  timestamp: string;
+}
+
+export interface AuditRunRecordDTO {
+  run_id: string;
+  packet_id: string;
+  parent_run_id: string | null;
+  superseded_by_run_id?: string | null;
+  created_at: string;
+  as_of: string;
+  scheme_id: string;
+  status: "ACTIVE" | "SUPERSEDED" | string;
+  readiness_score: number;
+  overall_status: string;
+  summary_counts: Record<string, number>;
+  replacement_event?: DocumentReplacementEventDTO | null;
+}
+
+export interface RunComparisonDTO {
+  previous_run_id: string;
+  current_run_id: string;
+  score_delta: number;
+  previous_status: string;
+  current_status: string;
+  resolved_findings: Array<{ rule_id: string; field?: string; from_status: string; to_status: string }>;
+  new_findings: Array<{ rule_id: string; status: string; field?: string }>;
+  persisting_findings: Array<{ rule_id: string; status: string; field?: string }>;
+  status_transitions: Array<{ rule_id: string; field?: string; from_status: string; to_status: string }>;
 }
 
 export interface RedactedAuditResult {
@@ -193,10 +289,23 @@ export interface AuditStatusResponse {
   status: AuditJobStatus;
   progress?: AuditProgress;
   result?: RedactedAuditResult;
+  documents?: ExtractedDocumentSummary[];
+  evidenceGraph?: EvidenceGraphDTO | null;
+  duplicates?: DuplicateSummaryDTO | null;
+  currentRun?: AuditRunRecordDTO | null;
+  comparison?: RunComparisonDTO | null;
+  auditHistory?: AuditRunRecordDTO[];
   error?: {
     code: string;
     message: string;
   };
+}
+
+export interface ReplaceDocumentOptions {
+  packetId: string;
+  slot: string;
+  documentId: string;
+  reason?: string;
 }
 
 export interface ExportReportOptions {
@@ -224,6 +333,7 @@ export interface DocuReadyBridge {
   selectDocuments(explicitPaths?: string[]): Promise<DocumentDescriptor[]>;
   loadSyntheticPacket(packetName: string): Promise<DocumentDescriptor[]>;
   createPacket(options: CreatePacketOptions): Promise<PacketDescriptor>;
+  replaceDocument(options: ReplaceDocumentOptions): Promise<AuditStatusResponse>;
   startAudit(packetId: string): Promise<AuditStatusResponse>;
   cancelAudit(packetId: string): Promise<AuditStatusResponse>;
   getAuditStatus(packetId: string): Promise<AuditStatusResponse>;

@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from "react";
 import type {
+  AuditRunRecordDTO,
   DocumentDescriptor,
+  DuplicateSummaryDTO,
+  EvidenceGraphDTO,
   NormalizedEvidenceItem,
   RedactedAuditResult,
-  RedactedFinding
+  RedactedFinding,
+  RunComparisonDTO
 } from "../../shared/types.ts";
 import { toPlainFinding } from "../utils/plainLanguage.ts";
 
@@ -12,6 +16,10 @@ export interface ResultsExperienceProps {
   documents: DocumentDescriptor[];
   evidenceItems: NormalizedEvidenceItem[];
   previousScore: number | null;
+  evidenceGraph?: EvidenceGraphDTO | null;
+  duplicates?: DuplicateSummaryDTO | null;
+  auditHistory?: AuditRunRecordDTO[];
+  runComparison?: RunComparisonDTO | null;
   onInspectDocument: (ruleId: string, evidence?: NormalizedEvidenceItem) => void;
   onOpenComparison: () => void;
   onReplaceDocumentByName: (documentName: string) => void;
@@ -25,6 +33,10 @@ export const ResultsExperience: React.FC<ResultsExperienceProps> = ({
   documents,
   evidenceItems,
   previousScore,
+  evidenceGraph,
+  duplicates,
+  auditHistory,
+  runComparison,
   onInspectDocument,
   onOpenComparison,
   onReplaceDocumentByName,
@@ -208,6 +220,21 @@ export const ResultsExperience: React.FC<ResultsExperienceProps> = ({
           </div>
         )}
 
+        {duplicates && duplicates.duplicate_count > 0 && (
+          <div className="callout-newsreader" role="status" style={{ borderLeftColor: "var(--ox-blood, #704C43)" }}>
+            <strong>Duplicate Evidence Indicator ({duplicates.duplicate_count}):</strong>{" "}
+            {duplicates.matches.filter((m) => m.is_duplicate).map((m) => m.basis).join(" ")}
+          </div>
+        )}
+
+        {runComparison && (
+          <div className="callout-newsreader" role="status" style={{ marginTop: "10px" }}>
+            <strong>Re-Audit Comparison:</strong>{" "}
+            Score delta <span style={{ fontVariantNumeric: "tabular-nums" }}>{runComparison.score_delta >= 0 ? `+${runComparison.score_delta}` : runComparison.score_delta}</span>{" "}
+            · Resolved: {runComparison.resolved_findings.length} · New: {runComparison.new_findings.length} · Persisting: {runComparison.persisting_findings.length}
+          </div>
+        )}
+
         <div className="verdict-actions">
           <button type="button" className="btn btn-primary" onClick={() => onExportReport("markdown")}>
             Save summary report
@@ -290,6 +317,43 @@ export const ResultsExperience: React.FC<ResultsExperienceProps> = ({
             <p className="support-copy">
               {grouped.okay.length} check{grouped.okay.length === 1 ? "" : "s"} passed without discrepancies. Click “Show details” if you would like to inspect them.
             </p>
+          )}
+        </section>
+      )}
+      {/* Evidence Graph & Audit Run History (B6 / B7) */}
+      {(evidenceGraph || (auditHistory && auditHistory.length > 0)) && (
+        <section className="results-group" style={{ marginTop: "24px", borderTop: "1px solid var(--sand, #C9B99A)", paddingTop: "16px" }}>
+          <h2 className="group-heading">Evidence Traceability &amp; Audit History</h2>
+          {evidenceGraph && (
+            <div style={{ fontSize: "0.875rem", marginBottom: "12px", fontFamily: "var(--font-mono, monospace)" }}>
+              Graph Run: {evidenceGraph.run_id} · Nodes: {evidenceGraph.nodes.length} · Edges: {evidenceGraph.edges.length} (
+              {Object.entries(evidenceGraph.edge_counts).map(([k, v]) => `${k}:${v}`).join(", ")})
+            </div>
+          )}
+          {auditHistory && auditHistory.length > 0 && (
+            <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "8px" }}>
+              {auditHistory.map((run) => (
+                <li
+                  key={run.run_id}
+                  style={{
+                    border: "1px solid var(--stone, #A69A84)",
+                    borderRadius: "4px",
+                    padding: "8px 12px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: "0.875rem"
+                  }}
+                >
+                  <span>
+                    <strong style={{ fontFamily: "var(--font-mono, monospace)" }}>{run.run_id}</strong>{" "}
+                    [{run.status}] · {run.overall_status} ({run.readiness_score}/100)
+                    {run.replacement_event ? ` · Replaced ${run.replacement_event.slot}` : ""}
+                  </span>
+                  <span style={{ fontFamily: "var(--font-mono, monospace)", opacity: 0.75 }}>{run.as_of}</span>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       )}

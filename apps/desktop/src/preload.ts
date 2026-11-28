@@ -10,7 +10,8 @@ import type {
   EngineHealth,
   ExportReportOptions,
   ExportReportResult,
-  PacketDescriptor
+  PacketDescriptor,
+  ReplaceDocumentOptions
 } from "./shared/types.ts";
 
 const desktopBridge: DocuReadyBridge = Object.freeze({
@@ -48,6 +49,13 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
       schemeId: options.schemeId || "general_scholarship",
       asOf: options.asOf
     });
+  },
+
+  async replaceDocument(options: ReplaceDocumentOptions): Promise<AuditStatusResponse> {
+    if (!options || typeof options.packetId !== "string" || !options.slot || !options.documentId) {
+      throw new Error("replaceDocument requires packetId, slot, and documentId.");
+    }
+    return await ipcRenderer.invoke("packet:replace-document", options);
   },
 
   async startAudit(packetId: string): Promise<AuditStatusResponse> {

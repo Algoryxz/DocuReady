@@ -234,6 +234,34 @@ export class WorkspaceManager {
     };
   }
 
+  public async stageReplacementDocument(
+    packetId: string,
+    documentId: string
+  ): Promise<{ workspaceDir: string; stagedFileName: string; asOf: string; schemeId: string }> {
+    const packet = this.packets.get(packetId);
+    if (!packet) {
+      throw new Error(`Packet '${packetId}' does not exist or has expired.`);
+    }
+    const doc = this.documents.get(documentId);
+    if (!doc) {
+      throw new Error(`Document ID '${documentId}' was not found in the current session.`);
+    }
+    const ext = path.extname(doc.name);
+    const base = path.basename(doc.name, ext);
+    const stagedFileName = `${base}_rep_${doc.id.slice(0, 6)}${ext}`;
+    const destPath = path.join(packet.workspaceDir, stagedFileName);
+    if (!destPath.startsWith(packet.workspaceDir)) {
+      throw new Error("Directory traversal detected in replacement filename.");
+    }
+    await fs.copyFile(doc.originalPath, destPath);
+    return {
+      workspaceDir: packet.workspaceDir,
+      stagedFileName,
+      asOf: packet.asOf,
+      schemeId: packet.schemeId
+    };
+  }
+
   public getStoredPacket(packetId: string): StoredPacket | undefined {
     return this.packets.get(packetId);
   }

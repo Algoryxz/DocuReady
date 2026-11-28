@@ -478,6 +478,11 @@ export class SidecarManager extends EventEmitter {
         packetId,
         status: "completed",
         result: auditData,
+        documents: (response.result?.documents as any[]) || undefined,
+        evidenceGraph: (response.result?.evidence_graph as any) ?? null,
+        duplicates: (response.result?.duplicates as any) ?? null,
+        currentRun: (response.result?.current_run as any) ?? null,
+        auditHistory: (response.result?.audit_history as any[]) || undefined,
         progress: {
           jobId,
           stage: "completed",
@@ -512,6 +517,81 @@ export class SidecarManager extends EventEmitter {
         }
       };
     }
+  }
+
+  public async executeReplacement(
+    packetDir: string,
+    packetId: string,
+    slot: string,
+    fileName: string,
+    asOf: string,
+    schemeId?: string,
+    reason?: string
+  ): Promise<AuditStatusResponse> {
+    const jobId = `audit-rep-${crypto.randomUUID()}`;
+    try {
+      const response = await this.sendRequest(
+        "replace_document",
+        {
+          packet_dir: packetDir,
+          packet_id: packetId,
+          slot,
+          file_name: fileName,
+          as_of: asOf,
+          ...(schemeId ? { scheme_id: schemeId } : {}),
+          ...(reason ? { reason } : {})
+        },
+        120000
+      );
+
+      if (!response.ok) {
+        return {
+          jobId,
+          packetId,
+          status: "failed",
+          error: {
+            code: response.error?.code || "REPLACE_FAILED",
+            message: response.error?.message || "Document replacement re-audit failed."
+          }
+        };
+      }
+
+      const auditData = response.result?.audit as RedactedAuditResult;
+      return {
+        jobId,
+        packetId,
+        status: "completed",
+        result: auditData,
+        documents: (response.result?.documents as any[]) || undefined,
+        evidenceGraph: (response.result?.evidence_graph as any) ?? null,
+        duplicates: (response.result?.duplicates as any) ?? null,
+        currentRun: (response.result?.current_run as any) ?? null,
+        comparison: (response.result?.comparison as any) ?? null,
+        auditHistory: (response.result?.audit_history as any[]) || undefined,
+        progress: {
+          jobId,
+          stage: "completed",
+          completed: 5,
+          total: 5,
+          percent: 100
+        }
+      };
+    } catch (err) {
+      return {
+        jobId,
+        packetId,
+        status: "failed",
+        error: {
+          code: "SIDECAR_REPLACE_ERROR",
+          message: err instanceof Error ? err.message : String(err)
+        }
+      };
+    }
+  }
+
+  public async clearSession(): Promise<void> {
+    if (!this.child || this.child.killed) return;
+    await this.sendRequest("clear_session", {}, 5000).catch(() => {});
   }
 
   public async cancelAudit(packetId: string): Promise<AuditStatusResponse> {

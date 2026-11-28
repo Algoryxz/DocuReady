@@ -85,17 +85,34 @@ def _document_summaries(extracted_docs: dict[Any, Any]) -> list[dict[str, Any]]:
                         else None
                     ),
                     "extraction_method": field.extraction_method,
+                    "calibrated_confidence": field.calibrated_confidence,
+                    "is_uncertain": field.is_uncertain,
+                    "uncertainty_reason": field.uncertainty_reason,
                 }
             )
         summaries.append(
             {
                 "document_type": doc.doc_type.value if hasattr(doc.doc_type, "value") else str(doc.doc_type),
+                "status": getattr(doc, "status", "VALID"),
+                "status_reason": getattr(doc, "status_reason", None),
                 "page_count": doc.page_count,
                 "extraction_method": doc.extraction_method,
+                "mean_ocr_confidence": getattr(doc, "mean_ocr_confidence", None),
                 "fields": fields,
             }
         )
     return summaries
+
+
+_HISTORY_STORE: Any = None
+
+
+def _get_history_store() -> Any:
+    global _HISTORY_STORE
+    if _HISTORY_STORE is None:
+        from docuready.evidence.audit_history import AuditHistoryStore
+        _HISTORY_STORE = AuditHistoryStore()
+    return _HISTORY_STORE
 
 
 def _get_ocr_availability() -> bool:
@@ -200,6 +217,17 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             },
         }
 
+    if method == "clear_session":
+        cleared = _get_history_store().clear_all()
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "cleared_packets": cleared,
+            },
+        }
+
     if method == "audit_packet":
         packet_dir = _workspace_path(params.get("packet_dir"))
         packet_id = params.get("packet_id", "DESKTOP_PACKET")
@@ -298,6 +326,18 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         # Stage 4: Redaction & Canonical Formatting
         public_result = redact_audit_result_dict(result.to_public_dict(canonical=True))
         doc_summaries = _document_summaries(extracted_docs)
+        scheme_id_val = params.get("scheme_id") or "odisha_post_matric"
+        history_store = _get_history_store()
+        run_record = history_store.record_initial_run(
+            packet_id=packet_id,
+            audit_result=result,
+            extracted_docs=extracted_docs,
+            public_dict=public_result,
+            as_of=effective_date.isoformat(),
+            scheme_id=str(scheme_id_val),
+        )
+        evidence_graph = pipeline.last_evidence_graph.to_dict() if pipeline.last_evidence_graph else None
+        duplicates = pipeline.last_duplicate_report.to_summary_dict() if pipeline.last_duplicate_report else None
 
         _write_frame(
             {
@@ -316,6 +356,85 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             "result": {
                 "audit": public_result,
                 "documents": doc_summaries,
+                "evidence_graph": evidence_graph,
+                "duplicates": duplicates,
+                "current_run": run_record.to_dict(),
+                "audit_history": history_store.get_history(packet_id),
+            },
+        }
+
+    if method == "replace_document":
+        from docuready.domain.models import DocumentType
+
+        packet_dir = _workspace_path(params.get("packet_dir"))
+        packet_id = params.get("packet_id", "DESKTOP_PACKET")
+        slot_raw = params.get("slot")
+        file_name = params.get("file_name")
+        as_of_value = params.get("as_of")
+        reason = str(params.get("reason") or "User uploaded replacement document")
+
+        if not isinstance(slot_raw, str) or not slot_raw:
+            raise ValueError("A document slot is required for replacement.")
+        if not isinstance(file_name, str) or not file_name:
+            raise ValueError("A staged replacement file_name is required.")
+        if not isinstance(as_of_value, str) or not as_of_value:
+            raise ValueError("An explicit ISO date is required for deterministic re-audits.")
+
+        doc_type = DocumentType(slot_raw)
+        effective_date = date.fromisoformat(as_of_value)
+        scheme_id_val = params.get("scheme_id") or "odisha_post_matric"
+        scheme_config = _resolve_scheme_config(scheme_id_val)
+        replacement_path = (packet_dir / file_name).resolve(strict=True)
+        if not replacement_path.is_relative_to(packet_dir):
+            raise ValueError("Replacement file must reside inside the staged packet directory.")
+
+        pipeline = AuditPipeline(scheme_config=scheme_config, as_of=effective_date)
+        history_store = _get_history_store()
+        current_docs = history_store.get_latest_docs(packet_id)
+        if current_docs is None:
+            _, current_docs = pipeline.load_and_audit_packet(
+                str(packet_dir), packet_id=packet_id, as_of=effective_date
+            )
+
+        old_doc = current_docs.get(doc_type)
+        old_file_name = os.path.basename(old_doc.file_path) if old_doc and old_doc.file_path else ""
+
+        result, new_docs = pipeline.replace_document_and_reaudit(
+            current_docs=current_docs,
+            replacement_file_path=str(replacement_path),
+            doc_type=doc_type,
+            packet_id=packet_id,
+            as_of=effective_date,
+        )
+        public_result = redact_audit_result_dict(result.to_public_dict(canonical=True))
+        doc_summaries = _document_summaries(new_docs)
+        rep_bundle = history_store.record_replacement_run(
+            packet_id=packet_id,
+            slot=doc_type,
+            old_file_name=old_file_name,
+            new_file_name=file_name,
+            reason=reason,
+            audit_result=result,
+            new_docs=new_docs,
+            public_dict=public_result,
+            as_of=effective_date.isoformat(),
+            scheme_id=str(scheme_id_val),
+        )
+        evidence_graph = pipeline.last_evidence_graph.to_dict() if pipeline.last_evidence_graph else None
+        duplicates = pipeline.last_duplicate_report.to_summary_dict() if pipeline.last_duplicate_report else None
+
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "audit": public_result,
+                "documents": doc_summaries,
+                "evidence_graph": evidence_graph,
+                "duplicates": duplicates,
+                "current_run": rep_bundle["run"],
+                "comparison": rep_bundle["comparison"],
+                "audit_history": rep_bundle["history"],
             },
         }
 
