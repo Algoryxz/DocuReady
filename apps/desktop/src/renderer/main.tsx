@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
+import "@fontsource/source-serif-4/400.css";
+import "@fontsource/source-serif-4/600.css";
+import "@fontsource/source-serif-4/700.css";
+import "@fontsource/newsreader/400.css";
+import "@fontsource/newsreader/400-italic.css";
+import "@fontsource/newsreader/600.css";
+import "@fontsource/source-sans-3/400.css";
+import "@fontsource/source-sans-3/600.css";
+import "@fontsource/source-sans-3/700.css";
 import { normalizeFindingsAndEvidence } from "../shared/evidence.ts";
 import type {
   AuditProgress,
@@ -11,10 +20,57 @@ import type {
   PacketDescriptor,
   RedactedAuditResult
 } from "../shared/types.ts";
-import { DocumentNav } from "./components/DocumentNav.tsx";
-import { EvidenceViewer } from "./components/EvidenceViewer.tsx";
-import { FindingPanel } from "./components/FindingPanel.tsx";
+import { ResultsExperience } from "./components/ResultsExperience.tsx";
+import { DocumentReviewView } from "./components/DocumentReviewView.tsx";
+import { CrossDocComparison } from "./components/CrossDocComparison.tsx";
+import { LiveVerificationView, type LiveDocumentRecord } from "./components/LiveVerificationView.tsx";
+import { WorkflowStepper, type WorkflowStageId } from "./components/WorkflowStepper.tsx";
+import { AboutModal, type ThemePreference } from "./components/SettingsAndAbout.tsx";
+import {
+  DocuReadyArchivalLogo,
+  IconSettings,
+  IconSun,
+  IconMoon,
+  IconCheckCircle,
+  IconAlertTriangle
+} from "./components/Icons.tsx";
+import {
+  SUPPORTED_SCHEMES,
+  getSchemeById,
+  matchDocumentToSlot,
+  type SchemeDefinition
+} from "./utils/schemeRequirements.ts";
+import { runClientPreflight } from "./utils/preflightValidator.ts";
 import "./styles.css";
+
+export type ScreenView =
+  | "home"
+  | "new_check"
+  | "verifying"
+  | "results"
+  | "review"
+  | "comparison"
+  | "my_checks"
+  | "help";
+
+export type TypoMode = "A" | "B" | "C";
+
+interface SavedCheckSummary {
+  packetId: string;
+  schemeName: string;
+  date: string;
+  docCount: number;
+  overallStatus: string;
+  score: number;
+}
+
+const VERIFICATION_STAGES = [
+  { id: "prep", label: "Preparing documents", stages: ["staging", "intake"] },
+  { id: "read", label: "Reading documents", stages: ["extraction"] },
+  { id: "check", label: "Checking information", stages: ["validation"] },
+  { id: "compare", label: "Comparing documents", stages: ["validation"] },
+  { id: "results", label: "Preparing results", stages: ["completed"] }
+];
 
 function App(): React.JSX.Element {
   const [health, setHealth] = useState<EngineHealth | null>(null);
@@ -25,158 +81,177 @@ function App(): React.JSX.Element {
   const [auditStatus, setAuditStatus] = useState<string>("idle");
   const [progress, setProgress] = useState<AuditProgress | null>(null);
   const [auditResult, setAuditResult] = useState<RedactedAuditResult | null>(null);
+  const [previousScore, setPreviousScore] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Evidence & Workspace inspection state
+  const [screen, setScreen] = useState<ScreenView>("home");
+  const [checksFilter, setChecksFilter] = useState<"all" | "attention" | "clear">("all");
+  const [checksHistory, setChecksHistory] = useState<SavedCheckSummary[]>(() => {
+    try {
+      const raw = localStorage.getItem("docuready.checksHistory");
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Theme, Typography & Reduced Motion
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem("docuready.theme");
+      return saved === "dark" || saved === "system" ? saved : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const [typoMode, setTypoMode] = useState<TypoMode>("B");
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("docuready.reducedMotion") === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showAbout, setShowAbout] = useState<boolean>(false);
+  const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
+  const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticReport | null>(null);
+  const [liveDocs, setLiveDocs] = useState<Record<string, LiveDocumentRecord>>({});
+  const [activeHighlightIndex, setActiveHighlightIndex] = useState<number>(0);
+  const [hasExported, setHasExported] = useState<boolean>(false);
+
+  // Document review state
   const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
   const [activeDocumentBytes, setActiveDocumentBytes] = useState<Uint8Array | null>(null);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
   const [targetPage, setTargetPage] = useState<number>(1);
   const [bytesCache, setBytesCache] = useState<Record<string, Uint8Array>>({});
-  const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticReport | null>(null);
-  const [showDiagnosticsModal, setShowDiagnosticsModal] = useState<boolean>(false);
 
   useEffect(() => {
-    // Initial health check
+    const applyTheme = () => {
+      let resolved: "light" | "dark" = "light";
+      if (themePreference === "dark") resolved = "dark";
+      else if (themePreference === "system" && window.matchMedia) {
+        resolved = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      document.documentElement.setAttribute("data-theme", resolved);
+    };
+    applyTheme();
+    try {
+      localStorage.setItem("docuready.theme", themePreference);
+    } catch {}
+    if (themePreference === "system" && window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      mq.addEventListener("change", applyTheme);
+      return () => mq.removeEventListener("change", applyTheme);
+    }
+  }, [themePreference]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-typo", typoMode);
+  }, [typoMode]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-reduced-motion", reducedMotion ? "true" : "false");
+    try {
+      localStorage.setItem("docuready.reducedMotion", String(reducedMotion));
+    } catch {}
+  }, [reducedMotion]);
+
+  useEffect(() => {
     if (window.docureadyDesktop) {
-      window.docureadyDesktop
-        .getEngineHealth()
-        .then(setHealth)
-        .catch((err) => {
-          setHealth({
-            ok: false,
-            sidecar: "error",
-            protocol: 1,
-            engineVersion: "unknown",
-            pythonVersion: "unknown",
-            pdfBackend: "unknown",
-            ocrAvailable: false,
-            status: "error",
-            error: String(err)
+      window.docureadyDesktop.getEngineHealth().then(setHealth).catch(() => {});
+      const unsubscribe = window.docureadyDesktop.onAuditProgress((prog) => {
+        setProgress(prog);
+        if (prog.fileName) {
+          setDocuments((docs) => {
+            const match = docs.find((d) => d.name === prog.fileName);
+            if (match) setActiveDocumentId(match.id);
+            return docs;
           });
-        });
-
-      // Subscribe to progress events
-      const unsubscribe = window.docureadyDesktop.onAuditProgress((p) => {
-        setProgress(p);
+          if (prog.substage === "document_extracted") {
+            setLiveDocs((prev) => ({
+              ...prev,
+              [prog.fileName!]: {
+                fileName: prog.fileName!,
+                documentType: prog.documentType,
+                pageCount: prog.pageCount,
+                extractionMethod: prog.extractionMethod,
+                highlights: prog.highlights || []
+              }
+            }));
+            setActiveHighlightIndex(0);
+          }
+        }
       });
-
-      return () => {
-        unsubscribe();
-      };
+      return () => unsubscribe();
     }
   }, []);
 
-  // Compute normalized findings and evidence
-  const normalizedData = useMemo(() => {
-    return normalizeFindingsAndEvidence(auditResult, documents);
-  }, [auditResult, documents]);
+  const currentScheme = useMemo<SchemeDefinition>(() => getSchemeById(schemeId), [schemeId]);
+  const preflight = useMemo(() => runClientPreflight(documents, currentScheme), [documents, currentScheme]);
+  const normalizedData = useMemo(
+    () => normalizeFindingsAndEvidence(auditResult, documents),
+    [auditResult, documents]
+  );
 
-  // Compute finding counts per document
-  const findingCountsByDocument = useMemo(() => {
-    const counts: Record<string, { pass: number; fail: number; warn: number }> = {};
-    for (const doc of documents) {
-      counts[doc.name] = { pass: 0, fail: 0, warn: 0 };
-    }
-
-    if (auditResult && Array.isArray(auditResult.findings)) {
-      for (const finding of auditResult.findings) {
-        const involved = finding.documents_involved || [];
-        const isFail = finding.status === "FAIL" || finding.status === "MISSING";
-        const isWarn = finding.status === "WARN";
-        const isPass = finding.status === "PASS";
-
-        for (const doc of documents) {
-          const matches =
-            involved.includes(doc.name) ||
-            involved.some((inv) => doc.name.toLowerCase().includes(inv.toLowerCase()));
-          if (matches) {
-            if (isFail) counts[doc.name].fail++;
-            else if (isWarn) counts[doc.name].warn++;
-            else if (isPass) counts[doc.name].pass++;
-          }
-        }
-      }
-    }
-    return counts;
-  }, [documents, auditResult]);
-
-  // Get active document object
   const activeDocument = useMemo(() => {
-    if (!activeDocumentId && documents.length > 0) {
-      return documents[0];
-    }
+    if (!activeDocumentId && documents.length > 0) return documents[0];
     return documents.find((d) => d.id === activeDocumentId) || null;
   }, [activeDocumentId, documents]);
 
-  // Fetch binary bytes when active document changes
+  // Step sequentially through real extracted highlights while running (respects reducedMotion)
   useEffect(() => {
-    let isCancelled = false;
+    if (auditStatus !== "running" || screen !== "verifying" || !activeDocument) return;
+    const rec = liveDocs[activeDocument.name];
+    const validCount = rec
+      ? rec.highlights.filter((h) => h.page !== null && h.page > 0 && Array.isArray(h.bounding_box) && h.bounding_box.length === 4).length
+      : 0;
+    if (validCount <= 1) return;
+    const interval = setInterval(() => {
+      setActiveHighlightIndex((idx) => (idx + 1) % validCount);
+    }, reducedMotion ? 1800 : 1200);
+    return () => clearInterval(interval);
+  }, [auditStatus, screen, activeDocument, liveDocs, reducedMotion]);
 
+  useEffect(() => {
+    let cancelled = false;
     if (!activeDocument) {
       setActiveDocumentBytes(null);
       return;
     }
-
     if (bytesCache[activeDocument.id]) {
       setActiveDocumentBytes(bytesCache[activeDocument.id]);
       return;
     }
-
-    if (window.docureadyDesktop) {
-      window.docureadyDesktop
-        .getDocumentBinary(activeDocument.id)
-        .then((bytes) => {
-          if (!isCancelled && bytes) {
-            setBytesCache((prev) => ({ ...prev, [activeDocument.id]: bytes }));
-            setActiveDocumentBytes(bytes);
-          }
-        })
-        .catch((err) => {
-          console.error(`Failed to load document binary for '${activeDocument.name}':`, err);
-        });
-    }
-
-    return () => {
-      isCancelled = true;
-    };
+    window.docureadyDesktop?.getDocumentBinary(activeDocument.id).then((bytes) => {
+      if (!cancelled && bytes) {
+        setBytesCache((prev) => ({ ...prev, [activeDocument.id]: bytes }));
+        setActiveDocumentBytes(bytes);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [activeDocument, bytesCache]);
 
-  useEffect(() => {
-    // Keyboard listener for Escape to close modal
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && showDiagnosticsModal) {
-        setShowDiagnosticsModal(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showDiagnosticsModal]);
-
-  const handleSelectDocuments = async () => {
+  const handleSelectDocuments = async (explicitPaths?: string[]) => {
     try {
       setErrorMessage(null);
-      const selected = await window.docureadyDesktop.selectDocuments();
+      const selected = await window.docureadyDesktop.selectDocuments(explicitPaths);
       if (selected.length > 0) {
-        // If an audit was already run, invalidate old audit results since documents changed
         if (auditResult) {
+          setPreviousScore(auditResult.readiness_score);
           setAuditResult(null);
           setCurrentPacket(null);
           setAuditStatus("idle");
-          setProgress(null);
-          setSelectedRuleId(null);
-          setSelectedEvidenceId(null);
         }
-
         setDocuments((prev) => {
-          const existingIds = new Set(prev.map((d) => d.id));
-          const additions = selected.filter((d) => !existingIds.has(d.id));
-          const next = [...prev, ...additions];
-          if (!activeDocumentId && next.length > 0) {
-            setActiveDocumentId(next[0].id);
-          }
+          const ids = new Set(prev.map((d) => d.id));
+          const next = [...prev, ...selected.filter((d) => !ids.has(d.id))];
+          if (!activeDocumentId && next.length > 0) setActiveDocumentId(next[0].id);
           return next;
         });
       }
@@ -185,33 +260,74 @@ function App(): React.JSX.Element {
     }
   };
 
-  const handleDocumentSelect = (doc: DocumentDescriptor) => {
-    setActiveDocumentId(doc.id);
+  const handleLoadSample = async (packetName: string) => {
+    try {
+      setErrorMessage(null);
+      const loaded = await window.docureadyDesktop.loadSyntheticPacket(packetName);
+      if (loaded.length > 0) {
+        if (auditResult) {
+          setPreviousScore(auditResult.readiness_score);
+          setAuditResult(null);
+          setCurrentPacket(null);
+          setAuditStatus("idle");
+        }
+        setDocuments(loaded);
+        setActiveDocumentId(loaded[0].id);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
   };
 
-  const handleRunAudit = async () => {
-    if (auditStatus === "running") {
-      return; // Concurrency guard against double-clicks
+  const handleReplaceDocument = async (docToReplace: DocumentDescriptor) => {
+    try {
+      setErrorMessage(null);
+      const selected = await window.docureadyDesktop.selectDocuments();
+      if (selected.length === 0) return;
+      const newDoc = selected[0];
+      if (auditResult) {
+        setPreviousScore(auditResult.readiness_score);
+        setAuditResult(null);
+        setCurrentPacket(null);
+        setAuditStatus("idle");
+      }
+      setDocuments((prev) => prev.map((d) => (d.id === docToReplace.id ? newDoc : d)));
+      setActiveDocumentId(newDoc.id);
+      setScreen("new_check");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
     }
+  };
 
-    if (documents.length === 0) {
-      setErrorMessage("Please select at least one document to audit.");
-      return;
+  const handleReplaceByName = (documentName: string) => {
+    const target = documents.find(
+      (d) => d.name === documentName || d.name.toLowerCase().includes(documentName.toLowerCase())
+    );
+    if (target) handleReplaceDocument(target);
+    else handleSelectDocuments();
+  };
+
+  const handleRemoveDocument = (doc: DocumentDescriptor) => {
+    setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+    if (auditResult) {
+      setAuditResult(null);
+      setCurrentPacket(null);
+      setAuditStatus("idle");
     }
+  };
 
+  const handleStartVerification = async () => {
+    if (auditStatus === "running" || documents.length === 0 || !preflight.isReadyForAudit) return;
     try {
       setErrorMessage(null);
       setExportMessage(null);
       setAuditStatus("running");
-      setProgress({
-        jobId: "init",
-        stage: "staging",
-        completed: 0,
-        total: 5,
-        percent: 0
-      });
+      setLiveDocs({});
+      setActiveHighlightIndex(0);
+      setHasExported(false);
+      setScreen("verifying");
+      setProgress({ jobId: "init", stage: "intake", completed: 0, total: documents.length + 3, percent: 0 });
 
-      // 1. Create packet in isolated workspace
       const packet = await window.docureadyDesktop.createPacket({
         documentIds: documents.map((d) => d.id),
         schemeId,
@@ -219,50 +335,58 @@ function App(): React.JSX.Element {
       });
       setCurrentPacket(packet);
 
-      // 2. Start audit
-      const response: AuditStatusResponse = await window.docureadyDesktop.startAudit(
-        packet.packetId
-      );
-
+      const response: AuditStatusResponse = await window.docureadyDesktop.startAudit(packet.packetId);
       if (response.status === "completed" && response.result) {
         setAuditStatus("completed");
         setAuditResult(response.result);
-        if (response.result.findings.length > 0) {
-          handleSelectFinding(response.result.findings[0].rule_id);
-        }
+
+        const entry: SavedCheckSummary = {
+          packetId: packet.packetId,
+          schemeName: response.result.scheme_name,
+          date: new Date().toLocaleString(),
+          docCount: documents.length,
+          overallStatus: response.result.overall_status,
+          score: response.result.readiness_score
+        };
+        setChecksHistory((prev) => {
+          const next = [entry, ...prev.filter((x) => x.packetId !== entry.packetId)].slice(0, 12);
+          try { localStorage.setItem("docuready.checksHistory", JSON.stringify(next)); } catch {}
+          return next;
+        });
       } else if (response.status === "failed") {
         setAuditStatus("failed");
-        setErrorMessage(response.error?.message || "Audit execution failed.");
+        setErrorMessage(response.error?.message || "We could not complete the document check.");
+        setScreen("new_check");
       } else if (response.status === "cancelled") {
         setAuditStatus("cancelled");
+        setScreen("new_check");
       }
     } catch (err) {
       setAuditStatus("failed");
       setErrorMessage(err instanceof Error ? err.message : String(err));
+      setScreen("new_check");
     }
   };
 
   const handleCancelAudit = async () => {
     if (!currentPacket) return;
-    try {
-      await window.docureadyDesktop.cancelAudit(currentPacket.packetId);
-      setAuditStatus("cancelled");
-      setProgress(null);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    }
+    await window.docureadyDesktop.cancelAudit(currentPacket.packetId).catch(() => {});
+    setAuditStatus("cancelled");
+    setScreen("new_check");
   };
 
-  const handleExport = async (format: "json" | "markdown") => {
+  const handleExport = async (format: "markdown" | "json") => {
     if (!currentPacket) return;
     try {
+      setErrorMessage(null);
       setExportMessage(null);
       const res = await window.docureadyDesktop.exportReport({
         packetId: currentPacket.packetId,
         format
       });
       if (res.ok && res.filePath) {
-        setExportMessage(`Report exported successfully to: ${res.filePath}`);
+        setHasExported(true);
+        setExportMessage(`Summary report saved to ${res.filePath}`);
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -270,427 +394,641 @@ function App(): React.JSX.Element {
   };
 
   const handleClearSession = async () => {
-    try {
-      await window.docureadyDesktop.clearSession();
-      setDocuments([]);
-      setCurrentPacket(null);
-      setAuditStatus("idle");
-      setProgress(null);
-      setAuditResult(null);
-      setErrorMessage(null);
-      setExportMessage(null);
-      setActiveDocumentId(null);
-      setActiveDocumentBytes(null);
-      setSelectedRuleId(null);
+    await window.docureadyDesktop.clearSession().catch(() => {});
+    setDocuments([]);
+    setCurrentPacket(null);
+    setAuditStatus("idle");
+    setProgress(null);
+    setAuditResult(null);
+    setPreviousScore(null);
+    setErrorMessage(null);
+    setExportMessage(null);
+    setActiveDocumentId(null);
+    setActiveDocumentBytes(null);
+    setSelectedRuleId(null);
+    setSelectedEvidenceId(null);
+    setBytesCache({});
+    setScreen("home");
+  };
+
+  const handleSelectFindingForReview = (ruleId: string, evidence?: NormalizedEvidenceItem) => {
+    setSelectedRuleId(ruleId);
+    const targetEv =
+      evidence ||
+      normalizedData.evidenceItems.find(
+        (ev) => ev.ruleId === ruleId && ev.hasProvenance && ev.pageNumber !== null && ev.pageNumber > 0
+      );
+    if (targetEv && targetEv.pageNumber !== null && targetEv.pageNumber > 0) {
+      setSelectedEvidenceId(targetEv.id);
+      const doc = documents.find(
+        (d) =>
+          d.name === targetEv.fileName ||
+          d.name.toLowerCase().includes(targetEv.documentType.toLowerCase())
+      );
+      if (doc) setActiveDocumentId(doc.id);
+      setTargetPage(targetEv.pageNumber);
+    } else {
       setSelectedEvidenceId(null);
-      setBytesCache({});
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
     }
+    setScreen("review");
   };
 
   const handleOpenDiagnostics = async () => {
     try {
-      if (window.docureadyDesktop) {
-        const report = await window.docureadyDesktop.getDiagnosticReport();
-        setDiagnosticReport(report);
-        setShowDiagnosticsModal(true);
-      }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    }
+      const report = await window.docureadyDesktop.getDiagnosticReport();
+      setDiagnosticReport(report);
+      setShowDiagnostics(true);
+      setShowSettings(false);
+    } catch {}
   };
 
-  // Inspect evidence callback from FindingPanel
-  const handleInspectEvidence = (evidence: NormalizedEvidenceItem) => {
-    setSelectedEvidenceId(evidence.id);
-    setSelectedRuleId(evidence.ruleId);
+  const activeStageIndex = useMemo(() => {
+    const st = progress?.stage || "staging";
+    const idx = VERIFICATION_STAGES.findIndex((s) => s.stages.includes(st));
+    return idx >= 0 ? idx : 0;
+  }, [progress?.stage]);
 
-    // Find matching document by file name or document type
-    const matchingDoc = documents.find(
-      (d) =>
-        d.name === evidence.fileName ||
-        d.name.toLowerCase().includes(evidence.documentType.toLowerCase())
-    );
+  const filteredChecks = useMemo(() => {
+    if (checksFilter === "all") return checksHistory;
+    if (checksFilter === "clear") return checksHistory.filter((c) => c.overallStatus === "NO_ISSUES_FOUND");
+    return checksHistory.filter((c) => c.overallStatus !== "NO_ISSUES_FOUND");
+  }, [checksHistory, checksFilter]);
 
-    if (matchingDoc) {
-      setActiveDocumentId(matchingDoc.id);
+  const currentWorkflowStage: WorkflowStageId = useMemo(() => {
+    if (screen === "verifying") return 4;
+    if (screen === "review" || screen === "comparison") return 5;
+    if (screen === "results") {
+      if (hasExported) return 7;
+      const hasIssues = normalizedData.findings.some((f) => f.status !== "PASS");
+      return hasIssues ? 6 : 5;
     }
+    if (documents.length === 0) return 1;
+    if (!preflight.isReadyForAudit) return 2;
+    return 3;
+  }, [screen, hasExported, normalizedData.findings, documents.length, preflight.isReadyForAudit]);
 
-    if (evidence.pageNumber > 0) {
-      setTargetPage(evidence.pageNumber);
-    }
-  };
-
-  // Select finding callback (sync selection from Bounding Box or list, auto-navigating to evidence)
-  const handleSelectFinding = (ruleId: string) => {
-    setSelectedRuleId(ruleId);
-
-    // Auto-navigate center viewer to the primary evidence item for this finding if present
-    const firstEv = normalizedData.evidenceItems.find(
-      (ev) => ev.ruleId === ruleId && ev.hasProvenance
-    );
-
-    if (firstEv) {
-      setSelectedEvidenceId(firstEv.id);
-      const matchingDoc = documents.find(
-        (d) =>
-          d.name === firstEv.fileName ||
-          d.name.toLowerCase().includes(firstEv.documentType.toLowerCase())
-      );
-      if (matchingDoc) {
-        setActiveDocumentId(matchingDoc.id);
-      }
-      if (firstEv.pageNumber > 0) {
-        setTargetPage(firstEv.pageNumber);
-      }
-    } else {
-      // If unlocated (missing doc or absent field), switch to the involved document if staged
-      const finding = normalizedData.findings.find((f) => f.rule_id === ruleId);
-      if (finding && finding.documents_involved && finding.documents_involved.length > 0) {
-        const docName = finding.documents_involved[0];
-        const matchingDoc = documents.find(
-          (d) =>
-            d.name === docName ||
-            d.name.toLowerCase().includes(docName.toLowerCase())
-        );
-        if (matchingDoc) {
-          setActiveDocumentId(matchingDoc.id);
-        }
-      }
-      setSelectedEvidenceId(null);
-    }
-
-    const element = document.getElementById(`finding-${ruleId}`);
-    if (element) {
-      element.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
+  const handleSelectWorkflowStage = (st: WorkflowStageId) => {
+    if (st <= 3) setScreen("new_check");
+    else if (st === 4 && auditStatus === "running") setScreen("verifying");
+    else if (st === 5 && auditResult) setScreen("review");
+    else if (st >= 6 && auditResult) setScreen("results");
   };
 
   return (
-    <main className="app-shell">
-      {/* Sidebar Controls */}
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">D</div>
-          <div>
-            <strong>DocuReady</strong>
-            <span>EVIDENCE WORKSPACE</span>
-          </div>
-        </div>
+    <div className="app-frame">
+      {/* Minimal Top Navigation: Home · New document check · My checks · Help */}
+      <header className="calm-topbar">
+        <button type="button" className="brand-lockup" onClick={() => setScreen("home")}>
+          <DocuReadyArchivalLogo size={28} />
+          <span className="brand-name">DocuReady</span>
+        </button>
 
-        <div className="sidebar-section">
-          <label className="section-title" htmlFor="scheme-select">SCHEME PACK</label>
-          <select
-            id="scheme-select"
-            className="scheme-dropdown"
-            value={schemeId}
-            onChange={(e) => setSchemeId(e.target.value)}
-            disabled={auditStatus === "running"}
-          >
-            <option value="odisha_post_matric">Odisha Post-Matric Scholarship</option>
-            <option value="general_scholarship">General Scheme Baseline</option>
-          </select>
-        </div>
-
-        <div className="sidebar-section">
-          <label className="section-title" htmlFor="asof-input">EVALUATION DATE (AS-OF)</label>
-          <input
-            id="asof-input"
-            type="date"
-            className="date-input"
-            value={asOfDate}
-            onChange={(e) => setAsOfDate(e.target.value)}
-            disabled={auditStatus === "running"}
-          >
-          </input>
-        </div>
-
-        <div className="sidebar-actions">
+        <nav className="primary-nav" aria-label="Primary Navigation">
           <button
-            className="btn btn-primary btn-block"
             type="button"
-            onClick={handleSelectDocuments}
-            disabled={auditStatus === "running"}
+            className={`nav-link ${screen === "home" ? "active" : ""}`}
+            onClick={() => setScreen("home")}
           >
-            + Add Documents
+            Home
+          </button>
+          <button
+            type="button"
+            className={`nav-link ${screen === "new_check" || screen === "verifying" ? "active" : ""}`}
+            onClick={() => setScreen(auditStatus === "running" ? "verifying" : "new_check")}
+          >
+            New document check
+          </button>
+          <button
+            type="button"
+            className={`nav-link ${screen === "my_checks" ? "active" : ""}`}
+            onClick={() => setScreen("my_checks")}
+          >
+            My checks
+          </button>
+          <button
+            type="button"
+            className={`nav-link ${screen === "help" ? "active" : ""}`}
+            onClick={() => setScreen("help")}
+          >
+            Help
+          </button>
+        </nav>
+
+        <div className="utility-nav">
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={() => setThemePreference((t) => (t === "dark" ? "light" : "dark"))}
+            aria-label="Toggle theme"
+            title="Switch light or dark theme"
+          >
+            {themePreference === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
+          </button>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={() => setShowSettings((o) => !o)}
+            aria-expanded={showSettings}
+          >
+            <IconSettings size={15} />
+            <span>Settings</span>
           </button>
 
-          {auditStatus === "running" ? (
-            <button
-              className="btn btn-danger btn-block"
-              type="button"
-              onClick={handleCancelAudit}
-            >
-              Cancel Audit
-            </button>
-          ) : (
-            <button
-              className="btn btn-accent btn-block"
-              type="button"
-              onClick={handleRunAudit}
-              disabled={documents.length === 0}
-            >
-              {auditStatus === "completed" ? "Re-Run Audit" : "Run Pre-Flight Audit"}
-            </button>
-          )}
+          {showSettings && (
+            <div className="settings-popover" role="dialog" aria-label="Settings">
+              <div>
+                <div className="finding-block-label">Appearance</div>
+                <div className="theme-row">
+                  <button
+                    type="button"
+                    className={`theme-choice ${themePreference === "light" ? "active" : ""}`}
+                    onClick={() => setThemePreference("light")}
+                  >
+                    Reading Room
+                  </button>
+                  <button
+                    type="button"
+                    className={`theme-choice ${themePreference === "dark" ? "active" : ""}`}
+                    onClick={() => setThemePreference("dark")}
+                  >
+                    After Hours
+                  </button>
+                  <button
+                    type="button"
+                    className={`theme-choice ${themePreference === "system" ? "active" : ""}`}
+                    onClick={() => setThemePreference("system")}
+                  >
+                    System
+                  </button>
+                </div>
+              </div>
 
-          {auditResult && (
-            <div className="export-sidebar-group">
-              <span className="section-title">EXPORT REPORT</span>
-              <div className="export-btn-row">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => handleExport("json")}
-                >
-                  JSON
+              <div>
+                <div className="finding-block-label">Editorial Typography Mode</div>
+                <div className="theme-row">
+                  {(["A", "B", "C"] as TypoMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`theme-choice ${typoMode === mode ? "active" : ""}`}
+                      onClick={() => setTypoMode(mode)}
+                    >
+                      Preview {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.88rem", cursor: "pointer" }}>
+                <span>Reduce motion</span>
+                <input
+                  type="checkbox"
+                  checked={reducedMotion}
+                  onChange={() => setReducedMotion((r) => !r)}
+                />
+              </label>
+
+              <div className="support-copy">
+                Local Processing &middot; Ephemeral Workspace
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-subtle)" }}>
+                <button type="button" className="btn btn-quiet btn-sm" onClick={handleOpenDiagnostics}>
+                  Diagnostics
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => handleExport("markdown")}
-                >
-                  Markdown
+                <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setShowSettings(false); setShowAbout(true); }}>
+                  About
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowSettings(false)}>
+                  Done
                 </button>
               </div>
             </div>
           )}
         </div>
+      </header>
 
-        <div className="sidebar-footer">
-          <div className="engine-status">
-            <span
-              className={`status-dot ${
-                health?.status === "healthy"
-                  ? "dot-green"
-                  : health?.status === "error"
-                  ? "dot-red"
-                  : "dot-yellow"
-              }`}
+      {/* 7-Stage Workflow Stepper for active packet workflows */}
+      {(screen === "new_check" ||
+        screen === "verifying" ||
+        screen === "results" ||
+        screen === "review" ||
+        screen === "comparison") && (
+        <WorkflowStepper
+          currentStage={currentWorkflowStage}
+          documentsCount={documents.length}
+          isPreflightReady={preflight.isReadyForAudit}
+          auditStatus={auditStatus}
+          hasIssues={normalizedData.findings.some((f) => f.status !== "PASS")}
+          hasReplacedDocs={previousScore !== null}
+          hasExported={hasExported}
+          blockedReason={
+            preflight.missingMandatorySlots.length > 0
+              ? `Missing: ${preflight.missingMandatorySlots.map((s) => s.label).join(", ")}`
+              : undefined
+          }
+          onSelectStage={handleSelectWorkflowStage}
+        />
+      )}
+
+      {/* Main Content Area */}
+      {screen === "review" ? (
+        <DocumentReviewView
+          documents={documents}
+          activeDocument={activeDocument}
+          activeDocumentBytes={activeDocumentBytes}
+          evidenceItems={normalizedData.evidenceItems}
+          findings={auditResult?.findings || []}
+          selectedRuleId={selectedRuleId}
+          selectedEvidenceId={selectedEvidenceId}
+          targetPage={targetPage}
+          onSelectDocument={(doc) => setActiveDocumentId(doc.id)}
+          onSelectEvidence={(ev) => setSelectedEvidenceId(ev.id)}
+          onSelectFinding={(ruleId) => handleSelectFindingForReview(ruleId)}
+          onReplaceDocument={handleReplaceDocument}
+          onBackToResults={() => setScreen("results")}
+        />
+      ) : screen === "verifying" ? (
+        <LiveVerificationView
+          documents={documents}
+          activeDocument={activeDocument}
+          activeDocumentBytes={activeDocumentBytes}
+          progress={progress}
+          auditStatus={auditStatus as any}
+          liveDocs={liveDocs}
+          activeHighlightIndex={activeHighlightIndex}
+          errorMessage={errorMessage}
+          issuesCount={auditResult ? auditResult.findings.filter((f) => f.status !== "PASS").length : undefined}
+          onSelectDocument={(docId) => setActiveDocumentId(docId)}
+          onCancelAudit={handleCancelAudit}
+          onViewResults={() => setScreen("results")}
+          onReturnToDocuments={() => setScreen("new_check")}
+        />
+      ) : (
+        <main className="calm-main">
+          {errorMessage && (
+            <div className="page-container">
+              <div className="notice-bar error" role="alert">{errorMessage}</div>
+            </div>
+          )}
+          {exportMessage && (
+            <div className="page-container">
+              <div className="notice-bar success" role="status">{exportMessage}</div>
+            </div>
+          )}
+
+          {/* 1. HOME */}
+          {screen === "home" && (
+            <div className="page-container home-hero">
+              <div className="home-eyebrow">DocuReady &middot; Digital Records Room</div>
+              <h1 className="h1-editorial">What would you like to do?</h1>
+              <p className="lead-newsreader">
+                Check your application documents before you submit. DocuReady reads your files locally on your computer, highlights missing pages or mismatched details, and explains what needs attention.
+              </p>
+
+              <div className="home-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg"
+                  onClick={() => setScreen("new_check")}
+                >
+                  Start a document check
+                </button>
+
+                {auditResult && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-lg"
+                    onClick={() => setScreen("results")}
+                  >
+                    Continue previous check
+                  </button>
+                )}
+
+                {checksHistory.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-quiet"
+                    onClick={() => setScreen("my_checks")}
+                  >
+                    View recent checks ({checksHistory.length})
+                  </button>
+                )}
+              </div>
+
+              <p className="home-quiet-note">
+                Local Processing &middot; Ephemeral Workspace. DocuReady is an advisory preparation aid and does not replace official government review.
+              </p>
+            </div>
+          )}
+
+          {/* 2. NEW DOCUMENT CHECK */}
+          {screen === "new_check" && (
+            <div className="page-container">
+              <h1 className="h1-editorial">New document check</h1>
+              <p className="lead-newsreader">
+                Choose your scheme, add your PDF or image files, and let DocuReady check them for missing information or mismatched details.
+              </p>
+
+              <section className="step-section">
+                <div className="step-kicker">Step 1 &middot; Choose scheme</div>
+                <select
+                  className="scheme-select-lg"
+                  value={schemeId}
+                  onChange={(e) => setSchemeId(e.target.value)}
+                  aria-label="Choose scheme"
+                >
+                  {SUPPORTED_SCHEMES.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+                <p className="support-copy" style={{ margin: "4px 0 0" }}>
+                  {currentScheme.description}
+                </p>
+
+                <ul className="needed-docs-list" aria-label="Documents needed">
+                  {currentScheme.slots.map((slot) => {
+                    const matched = preflight.matchedSlots.some((m) => m.slot.slot === slot.slot);
+                    return (
+                      <li key={slot.slot} className="needed-doc-row">
+                        {matched ? (
+                          <IconCheckCircle size={15} className="text-emerald" />
+                        ) : (
+                          <IconAlertTriangle size={15} className="text-amber" />
+                        )}
+                        <span>{slot.label}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+
+              <section className="step-section">
+                <div className="step-kicker">Step 2 &middot; Add your documents</div>
+                <div
+                  className={`upload-zone ${isDragging ? "dragging" : ""}`}
+                  onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                  onDragLeave={(e) => { e.preventDefault(); setIsDragging(false); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    const paths = Array.from(e.dataTransfer.files)
+                      .map((f: any) => f.path)
+                      .filter((p): p is string => typeof p === "string" && p.length > 0);
+                    handleSelectDocuments(paths.length > 0 ? paths : undefined);
+                  }}
+                >
+                  <div className="h2-editorial" style={{ fontSize: "1.35rem" }}>
+                    Drop your PDF, PNG, or JPG files here
+                  </div>
+                  <p className="support-copy" style={{ margin: "6px 0 0" }}>
+                    Up to 25 MB per file. Once added, we check file quality and compare details across your documents.
+                  </p>
+                  <div className="upload-zone-actions">
+                    <button type="button" className="btn btn-primary" onClick={() => handleSelectDocuments()}>
+                      Browse files on your computer
+                    </button>
+                  </div>
+                  <div className="sample-links">
+                    Want to try it first? Load a sample:{" "}
+                    <button type="button" className="link-btn" onClick={() => handleLoadSample("pkt_01_clean")}>
+                      Clean sample packet
+                    </button>{" "}
+                    &middot;{" "}
+                    <button type="button" className="link-btn" onClick={() => handleLoadSample("pkt_02_name_conflict")}>
+                      Name difference sample
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {documents.length > 0 && (
+                <section className="step-section">
+                  <div className="step-kicker">Step 3 &middot; Your uploaded documents ({documents.length})</div>
+                  <ul className="uploaded-list">
+                    {documents.map((doc) => {
+                      const slot = matchDocumentToSlot(doc.name, currentScheme);
+                      return (
+                        <li key={doc.id} className="uploaded-row">
+                          <div className="uploaded-row-info">
+                            <strong>{doc.name}</strong>
+                            <span className="support-copy">
+                              {slot ? slot.label : "Supporting document"} &middot; {(doc.size / 1024).toFixed(1)} KB
+                            </span>
+                          </div>
+                          <div className="uploaded-row-actions">
+                            <button type="button" className="link-btn" onClick={() => handleReplaceDocument(doc)}>
+                              Replace
+                            </button>
+                            <button type="button" className="link-btn" onClick={() => handleRemoveDocument(doc)}>
+                              Remove
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {preflight.missingMandatorySlots.length > 0 && (
+                    <div className="missing-note" role="status">
+                      <strong>Still needed:</strong>{" "}
+                      {preflight.missingMandatorySlots.map((s) => s.label).join(", ")}
+                    </div>
+                  )}
+
+                  <div style={{ marginTop: "28px", display: "flex", alignItems: "center", gap: "16px" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-lg"
+                      onClick={handleStartVerification}
+                      disabled={!preflight.isReadyForAudit}
+                    >
+                      Check my documents
+                    </button>
+                    {!preflight.isReadyForAudit && (
+                      <span className="support-copy">
+                        Add all required documents above to begin checking.
+                      </span>
+                    )}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* 4. RESULTS */}
+          {screen === "results" && auditResult && (
+            <ResultsExperience
+              auditResult={auditResult}
+              documents={documents}
+              evidenceItems={normalizedData.evidenceItems}
+              previousScore={previousScore}
+              onInspectDocument={handleSelectFindingForReview}
+              onOpenComparison={() => setScreen("comparison")}
+              onReplaceDocumentByName={handleReplaceByName}
+              onExportReport={handleExport}
+              onStartNewCheck={() => setScreen("new_check")}
+              onClearSession={handleClearSession}
             />
-            <div className="engine-details">
-              <strong>
-                {health?.status === "healthy"
-                  ? "Python Engine Online"
-                  : "Engine Connecting..."}
-              </strong>
-              <span>
-                v{health?.engineVersion || "0.1.0"} · Python {health?.pythonVersion || ""} ·{" "}
-                {health?.pdfBackend || "pymupdf"}
-              </span>
-            </div>
-          </div>
-          <div className="privacy-badge">
-            <span className="privacy-icon">🔒</span>
-            <span>100% Offline · Local Workspace</span>
-          </div>
-        </div>
-      </aside>
+          )}
 
-      {/* Main Panel */}
-      <section className="main-panel">
-        <header className="topbar">
-          <div className="topbar-left">
-            <span className="topbar-breadcrumb">DOCUREADY DESKTOP / WORKSPACE</span>
-            {auditResult && (
-              <span className="packet-badge">Packet: {auditResult.packet_id}</span>
-            )}
-          </div>
-
-          <div className="topbar-right">
-            {auditResult && (
-              <div className="readiness-header-pill">
-                <span className="readiness-label">READINESS SCORE</span>
-                <span className="readiness-score-val">
-                  <strong>{auditResult.readiness_score}</strong>/100
-                </span>
-                <span
-                  className={`status-pill ${
-                    auditResult.overall_status === "NO_ISSUES_FOUND"
-                      ? "pill-green"
-                      : "pill-orange"
-                  }`}
-                >
-                  {auditResult.overall_status}
-                </span>
+          {/* 5. CROSS-DOCUMENT COMPARISON */}
+          {screen === "comparison" && (
+            <div className="page-container-wide">
+              <div style={{ marginBottom: "20px" }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setScreen("results")}>
+                  ← Back to results
+                </button>
               </div>
-            )}
-
-            <button
-              className="btn btn-outline btn-sm-top"
-              type="button"
-              onClick={handleOpenDiagnostics}
-              title="System & Runtime Diagnostics"
-            >
-              Diagnostics ⚙
-            </button>
-
-            <button
-              className="btn-clear"
-              type="button"
-              onClick={handleClearSession}
-              disabled={auditStatus === "running"}
-            >
-              Clear Session
-            </button>
-          </div>
-        </header>
-
-        {/* Statutory Advisory Banner */}
-        <div className="disclaimer-strip" role="note">
-          <span className="disclaimer-icon">⚖️</span>
-          <span className="disclaimer-text">
-            <strong>Applicant Pre-Flight Verification:</strong> Offline clerical assistance only. Does not constitute official government certification or guaranteed portal acceptance.
-          </span>
-        </div>
-
-        {/* Global Alerts / Messages */}
-        {errorMessage && (
-          <div className="alert alert-error" role="alert">
-            <strong>Error:</strong> {errorMessage}
-          </div>
-        )}
-
-        {exportMessage && (
-          <div className="alert alert-success" role="status">
-            <strong>Success:</strong> {exportMessage}
-          </div>
-        )}
-
-        {/* Progress Bar when running */}
-        {auditStatus === "running" && progress && (
-          <div className="progress-banner">
-            <div className="progress-label">
-              <span>Audit in Progress — Stage: <strong>{progress.stage.toUpperCase()}</strong></span>
-              <span>{progress.percent}%</span>
+              <CrossDocComparison
+                auditResult={auditResult}
+                evidenceItems={normalizedData.evidenceItems}
+                onInspectEvidence={(ev) => handleSelectFindingForReview(ev.ruleId, ev)}
+                onSelectRule={(ruleId) => handleSelectFindingForReview(ruleId)}
+              />
             </div>
-            <div className="progress-bar">
-              <div className="progress-fill" style={{ width: `${progress.percent}%` }} />
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* Three-Panel Audit Workspace Layout */}
-        <div className="audit-workspace-layout">
-          {/* Panel 1: Document Navigation (Left) */}
-          <DocumentNav
-            documents={documents}
-            activeDocumentId={activeDocument?.id || null}
-            onSelectDocument={handleDocumentSelect}
-            findingCountsByDocument={findingCountsByDocument}
-            isAuditing={auditStatus === "running"}
-          />
+          {/* 6. MY CHECKS */}
+          {screen === "my_checks" && (
+            <div className="page-container">
+              <h1 className="h1-editorial">My checks</h1>
+              <p className="lead-newsreader">
+                Recent document checks performed on this device.
+              </p>
 
-          {/* Panel 2: Central PDF Evidence Viewer */}
-          <EvidenceViewer
-            document={activeDocument}
-            documentBytes={activeDocumentBytes}
-            evidenceItems={normalizedData.evidenceItems}
-            selectedEvidenceId={selectedEvidenceId}
-            onSelectEvidence={(item) => setSelectedEvidenceId(item.id)}
-            onSelectFinding={handleSelectFinding}
-            targetPage={targetPage}
-          />
-
-          {/* Panel 3: Finding & Explainability Panel (Right) */}
-          <FindingPanel
-            findings={normalizedData.findings}
-            evidenceItems={normalizedData.evidenceItems}
-            selectedRuleId={selectedRuleId}
-            onSelectFinding={handleSelectFinding}
-            onInspectEvidence={handleInspectEvidence}
-          />
-        </div>
-      </section>
-
-      {/* Release Diagnostics Modal */}
-      {showDiagnosticsModal && diagnosticReport && (
-        <div className="modal-backdrop" onClick={() => setShowDiagnosticsModal(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>System & Runtime Diagnostics</h3>
-              <button
-                type="button"
-                className="btn-close"
-                onClick={() => setShowDiagnosticsModal(false)}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="diag-grid">
-                <div className="diag-item">
-                  <span className="diag-lbl">Desktop Application</span>
-                  <span className="diag-val">v{diagnosticReport.appVersion} ({diagnosticReport.platform}-{diagnosticReport.arch})</span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">Sidecar Architecture</span>
-                  <span className="diag-val">
-                    {diagnosticReport.sidecarType === "packaged_binary"
-                      ? "Packaged Standalone Binary (PyInstaller)"
-                      : "Python Script Mode (Development)"}
-                  </span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">Engine Version</span>
-                  <span className="diag-val">v{diagnosticReport.engineVersion} (Protocol v{diagnosticReport.protocolVersion})</span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">Python Runtime</span>
-                  <span className="diag-val">Python {diagnosticReport.pythonVersion}</span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">Active PDF Backend</span>
-                  <span className="diag-val">{diagnosticReport.pdfBackend.toUpperCase()} (Top-Left Provenance Coordinates)</span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">OCR Runtime</span>
-                  <span className="diag-val">
-                    {diagnosticReport.ocrAvailable
-                      ? `Tesseract ${diagnosticReport.tesseractVersion || "Active"} (${diagnosticReport.isBundled ? "Bundled Resource" : "System Prerequisite, Discovered"})`
-                      : "Not Installed (System Prerequisite)"}
-                  </span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">OCR Languages</span>
-                  <span className="diag-val">
-                    {diagnosticReport.ocrLanguages.length > 0
-                      ? diagnosticReport.ocrLanguages.join(", ")
-                      : "eng"}
-                  </span>
-                </div>
-                <div className="diag-item">
-                  <span className="diag-lbl">Workspace Isolation</span>
-                  <span className="diag-val">Active ({diagnosticReport.workspaceHealth.activeWorkspacesCount} active session packets)</span>
-                </div>
+              <div style={{ display: "flex", gap: "8px", marginBottom: "24px" }}>
+                {(["all", "attention", "clear"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`btn btn-sm ${checksFilter === f ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setChecksFilter(f)}
+                  >
+                    {f === "all" ? "All" : f === "attention" ? "Needs attention" : "Everything looks okay"}
+                  </button>
+                ))}
               </div>
 
-              <div className="diag-privacy-notice">
-                <span>🔒</span>
-                <p>
-                  Zero Applicant Data. This diagnostic report contains only system runtime metadata and no document text, filenames, or personal identifiers.
+              {filteredChecks.length === 0 ? (
+                <p className="body-copy">
+                  No checks recorded yet. Start a document check to see your history here.
+                </p>
+              ) : (
+                <ul className="uploaded-list">
+                  {filteredChecks.map((chk) => (
+                    <li key={chk.packetId} className="uploaded-row">
+                      <div className="uploaded-row-info">
+                        <strong>{chk.schemeName}</strong>
+                        <span className="support-copy">
+                          {chk.date} &middot; {chk.docCount} documents &middot;{" "}
+                          {chk.overallStatus === "NO_ISSUES_FOUND" ? "Everything looks consistent" : "Needs attention"}
+                        </span>
+                      </div>
+                      <div>
+                        {currentPacket?.packetId === chk.packetId && auditResult ? (
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setScreen("results")}>
+                            Open results
+                          </button>
+                        ) : (
+                          <span className="support-copy">Completed ({chk.score}/100)</span>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* 7. HELP */}
+          {screen === "help" && (
+            <div className="page-container">
+              <h1 className="h1-editorial">Help &amp; Guidance</h1>
+              <p className="lead-newsreader">
+                Plain answers about how DocuReady works and what its results mean.
+              </p>
+
+              <div className="step-section">
+                <h2 className="h2-editorial">What does DocuReady check?</h2>
+                <p className="body-copy">
+                  DocuReady checks whether your required documents are present, whether details like names, dates of birth, and income figures match across documents, and whether any pages are difficult to read.
+                </p>
+              </div>
+
+              <div className="step-section">
+                <h2 className="h2-editorial">Why does it sometimes ask for human review?</h2>
+                <p className="body-copy">
+                  If a scan is slightly blurry or a name uses an abbreviation (for example, an initial instead of a full middle name), DocuReady pauses and asks you to confirm it yourself rather than guessing.
+                </p>
+              </div>
+
+              <div className="step-section">
+                <h2 className="h2-editorial">What DocuReady cannot decide</h2>
+                <p className="body-copy">
+                  DocuReady is a preparation aid. It does not decide official scheme eligibility, authenticate identities, or replace review by the government portal or welfare department.
                 </p>
               </div>
             </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setShowDiagnosticsModal(false)}
-              >
-                Done
-              </button>
-            </div>
+          )}
+        </main>
+      )}
+
+      <AboutModal
+        isOpen={showAbout}
+        appVersion={diagnosticReport?.appVersion || "0.1.0"}
+        onClose={() => setShowAbout(false)}
+      />
+
+      {showDiagnostics && diagnosticReport && (
+        <div className="modal-backdrop" onClick={() => setShowDiagnostics(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2 className="h2-editorial">System &amp; Runtime Diagnostics</h2>
+            <p className="support-copy">
+              Version {diagnosticReport.appVersion} &middot; {diagnosticReport.platform} ({diagnosticReport.arch}) &middot; Python {diagnosticReport.pythonVersion} &middot; Tesseract {diagnosticReport.ocrAvailable ? diagnosticReport.tesseractVersion || "Active" : "Unavailable"}
+            </p>
+            <p className="support-copy">
+              Zero applicant data is included in this diagnostic summary.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowDiagnostics(false)}>
+              Close
+            </button>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
+}
+
+class RendererErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; errorText: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorText: "" };
+  }
+  static getDerivedStateFromError(error: unknown) {
+    return { hasError: true, errorText: error instanceof Error ? error.message : String(error) };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: "48px", maxWidth: "600px", margin: "48px auto" }}>
+          <h2>DocuReady Recovery</h2>
+          <p>{this.state.errorText}</p>
+          <button type="button" onClick={() => window.location.reload()}>Reload</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <RendererErrorBoundary>
+      <App />
+    </RendererErrorBoundary>
   </React.StrictMode>
 );

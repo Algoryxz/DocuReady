@@ -9,6 +9,16 @@ import type {
   DocumentDescriptor,
   NormalizedEvidenceItem
 } from "../../shared/types.ts";
+import {
+  IconZoomIn,
+  IconZoomOut,
+  IconMaximize,
+  IconRotate,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDocument,
+  IconEye
+} from "./Icons.tsx";
 
 // Configure PDF.js worker
 if (typeof window !== "undefined" && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -24,6 +34,8 @@ export interface EvidenceViewerProps {
   documentBytes: Uint8Array | null;
   evidenceItems: NormalizedEvidenceItem[];
   selectedEvidenceId: string | null;
+  activeLiveHighlightId?: string | null;
+  completedLiveHighlightIds?: string[];
   onSelectEvidence: (item: NormalizedEvidenceItem) => void;
   onSelectFinding: (ruleId: string) => void;
   targetPage?: number;
@@ -34,6 +46,8 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
   documentBytes,
   evidenceItems,
   selectedEvidenceId,
+  activeLiveHighlightId,
+  completedLiveHighlightIds,
   onSelectEvidence,
   onSelectFinding,
   targetPage
@@ -83,7 +97,6 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
       setLoadError(null);
       setImageUrl(null);
 
-      // Pass typed byte copy
       const uint8Copy = new Uint8Array(documentBytes);
 
       const loadingTask = pdfjsLib.getDocument({
@@ -145,187 +158,227 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
       return;
     }
 
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
     pdfDoc
       .getPage(currentPage)
       .then((page: any) => {
         if (isCancelled) return;
 
-        const rotation = page.rotate || 0;
-        setPageRotation(rotation);
+        const effectiveRotation = (page.rotate + pageRotation) % 360;
+        const viewport = page.getViewport({ scale, rotation: effectiveRotation });
 
-        // Native unrotated page dimensions (in PDF points)
-        const unrotated = page.getViewport({ scale: 1.0, rotation: 0 });
-        setPageSize({ width: unrotated.width, height: unrotated.height });
+        const canvas = canvasRef.current;
+        if (!canvas) return;
 
-        // Scaled viewport
-        const viewport = page.getViewport({ scale, rotation });
-        setViewportDims({ width: viewport.width, height: viewport.height });
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
 
-        // Handle high DPI screens
-        const outputScale = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * outputScale);
-        canvas.height = Math.floor(viewport.height * outputScale);
+        // Use pixel ratio for crisp rendering on high-DPI displays
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
         canvas.style.width = `${Math.floor(viewport.width)}px`;
         canvas.style.height = `${Math.floor(viewport.height)}px`;
 
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.scale(outputScale, outputScale);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        const renderContext = {
+        setPageSize({ width: page.view[2] - page.view[0], height: page.view[3] - page.view[1] });
+        setViewportDims({ width: viewport.width, height: viewport.height });
+
+        renderTask = page.render({
           canvasContext: ctx,
           viewport
-        };
+        });
 
-        renderTask = page.render(renderContext);
         return renderTask.promise;
       })
       .catch((err: any) => {
-        if (!isCancelled && err?.name !== "RenderingCancelledException") {
-          console.error("Page render error:", err);
+        if (err?.name !== "RenderingCancelledException") {
+          console.warn("PDF render error:", err);
         }
       });
 
     return () => {
       isCancelled = true;
       if (renderTask) {
-        try {
-          renderTask.cancel();
-        } catch {
-          // Ignore render cancellation exception
-        }
+        renderTask.cancel();
       }
     };
-  }, [pdfDoc, currentPage, scale, document]);
+  }, [pdfDoc, currentPage, scale, pageRotation, document]);
 
-  // Zoom helpers
-  const handleZoomIn = () => {
-    setScale((prev) => Math.min(prev + 0.25, 3.0));
-  };
-
-  const handleZoomOut = () => {
-    setScale((prev) => Math.max(prev - 0.25, 0.5));
-  };
-
-  const handleResetZoom = () => {
-    setScale(1.0);
-  };
-
-  const handleFitToWidth = () => {
-    if (!containerRef.current || viewportDims.width === 0) return;
-    const containerWidth = containerRef.current.clientWidth - 48; // padding
-    if (containerWidth > 0 && viewportDims.width > 0) {
-      const currentNativeWidth = viewportDims.width / scale;
-      const newScale = Math.max(0.5, Math.min(3.0, containerWidth / currentNativeWidth));
-      setScale(parseFloat(newScale.toFixed(2)));
+  // Handle zoom & view controls
+  const handleZoomIn = () => setScale((s) => Math.min(s + 0.25, 3.0));
+  const handleZoomOut = () => setScale((s) => Math.max(s - 0.25, 0.5));
+  const handleFitWidth = () => {
+    if (containerRef.current && pageSize.width > 0) {
+      const containerWidth = containerRef.current.clientWidth - 48; // padding
+      const newScale = containerWidth / pageSize.width;
+      setScale(Math.max(0.5, Math.min(newScale, 2.5)));
     }
   };
+  const handleRotate = () => setPageRotation((r) => (r + 90) % 360);
 
-  // Filter evidence items for current document and page
+  // Keyboard navigation shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Don't intercept if focus is inside an input or select
+      if (
+        document &&
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")
+      ) {
+        return;
+      }
+
+      if (e.key === "ArrowLeft") {
+        setCurrentPage((p) => Math.max(p - 1, 1));
+      } else if (e.key === "ArrowRight") {
+        setCurrentPage((p) => Math.min(p + 1, numPages));
+      } else if (e.key === "+" || e.key === "=") {
+        handleZoomIn();
+      } else if (e.key === "-" || e.key === "_") {
+        handleZoomOut();
+      } else if (e.key === "0") {
+        handleFitWidth();
+      } else if (e.key === "r" || e.key === "R") {
+        handleRotate();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [numPages, pageSize, document]);
+
+  // Compute bounding box highlight overlays for the current page
   const pageEvidence = evidenceItems.filter((item) => {
     if (!document) return false;
-    const matchesDoc =
+    const docMatch =
       item.fileName === document.name ||
-      item.documentType.toLowerCase() === document.name.toLowerCase();
-    const matchesPage = item.pageNumber === currentPage;
-    return matchesDoc && matchesPage && item.hasProvenance && item.boundingBox !== null;
+      document.name.toLowerCase().includes(item.documentType.toLowerCase());
+    return docMatch && item.pageNumber !== null && item.pageNumber === currentPage;
   });
 
   return (
-    <section className="evidence-viewer-panel" ref={containerRef}>
-      {/* Viewer Toolbar */}
+    <main className="evidence-viewer-panel" role="main" aria-label="Document and Evidence Viewer">
+      {/* Viewer Navigation & Zoom Toolbar */}
       <div className="viewer-toolbar">
-        <div className="toolbar-group page-controls">
+        <div className="toolbar-doc-title" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <IconDocument size={14} className="text-muted" />
+          <span className="doc-title-text" title={document?.name || "No document selected"}>
+            {document?.name || "No document loaded"}
+          </span>
+          {document && (
+            <span className="doc-badge-pill">{document.fileType.toUpperCase()}</span>
+          )}
+        </div>
+
+        {/* Page Navigation */}
+        <div className="toolbar-page-nav">
           <button
             type="button"
-            className="toolbar-btn"
+            className="btn-toolbar-icon"
             onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-            disabled={currentPage <= 1 || isLoading}
-            title="Previous Page"
+            disabled={currentPage <= 1 || !document}
+            title="Previous Page (Left Arrow)"
+            aria-label="Previous Page"
           >
-            ◀
+            <IconChevronLeft size={16} />
           </button>
-          <span className="page-indicator">
+
+          <span className="page-counter">
             Page <strong>{currentPage}</strong> of <strong>{numPages}</strong>
           </span>
+
           <button
             type="button"
-            className="toolbar-btn"
+            className="btn-toolbar-icon"
             onClick={() => setCurrentPage((p) => Math.min(p + 1, numPages))}
-            disabled={currentPage >= numPages || isLoading}
-            title="Next Page"
+            disabled={currentPage >= numPages || !document}
+            title="Next Page (Right Arrow)"
+            aria-label="Next Page"
           >
-            ▶
+            <IconChevronRight size={16} />
           </button>
         </div>
 
-        <div className="toolbar-group zoom-controls">
+        {/* Zoom & View Controls */}
+        <div className="toolbar-zoom-controls">
           <button
             type="button"
-            className="toolbar-btn"
+            className="btn-toolbar-icon"
             onClick={handleZoomOut}
-            disabled={scale <= 0.5 || isLoading}
-            title="Zoom Out"
+            disabled={scale <= 0.5 || !document}
+            title="Zoom Out (-)"
+            aria-label="Zoom Out"
           >
-            −
+            <IconZoomOut size={16} />
           </button>
+
+          <span className="zoom-level-text">{Math.round(scale * 100)}%</span>
+
           <button
             type="button"
-            className="toolbar-btn zoom-level"
-            onClick={handleResetZoom}
-            title="Reset Zoom to 100%"
-          >
-            {Math.round(scale * 100)}%
-          </button>
-          <button
-            type="button"
-            className="toolbar-btn"
+            className="btn-toolbar-icon"
             onClick={handleZoomIn}
-            disabled={scale >= 3.0 || isLoading}
-            title="Zoom In"
+            disabled={scale >= 3.0 || !document}
+            title="Zoom In (+)"
+            aria-label="Zoom In"
           >
-            +
+            <IconZoomIn size={16} />
           </button>
+
           <button
             type="button"
-            className="toolbar-btn btn-secondary"
-            onClick={handleFitToWidth}
-            disabled={isLoading}
-            title="Fit to Width"
+            className="btn-toolbar-icon"
+            onClick={handleFitWidth}
+            disabled={!document}
+            title="Fit to Width (0)"
+            aria-label="Fit to Width"
           >
-            Fit Width
+            <IconMaximize size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="btn-toolbar-icon"
+            onClick={handleRotate}
+            disabled={!document}
+            title="Rotate Page 90° (R)"
+            aria-label="Rotate Page"
+          >
+            <IconRotate size={16} />
           </button>
         </div>
       </div>
 
-      {/* Main Canvas / Image Area */}
-      <div className="viewer-stage">
-        {!document ? (
-          <div className="empty-stage-message">
-            <p className="primary-text">Select a document from the left panel to inspect.</p>
-            <p className="sub-text">
-              Document text and exact evidence bounding boxes will render here.
-            </p>
+      {/* Canvas / Render Area */}
+      <div className="viewer-canvas-scroll" ref={containerRef} tabIndex={0} aria-label="Document view area">
+        {isLoading && (
+          <div className="viewer-state-msg">
+            <div className="loading-spinner" />
+            <p>Rendering document vector layers...</p>
           </div>
-        ) : isLoading ? (
-          <div className="loading-stage">
-            <div className="spinner"></div>
-            <p>Rendering {document.name}...</p>
+        )}
+
+        {loadError && (
+          <div className="viewer-state-msg error">
+            <p>{loadError}</p>
           </div>
-        ) : loadError ? (
-          <div className="error-stage">
-            <p className="error-title">Unable to render document</p>
-            <p className="error-desc">{loadError}</p>
+        )}
+
+        {!document && !isLoading && (
+          <div className="viewer-state-msg empty">
+            <IconDocument size={36} className="text-muted" />
+            <h3>No Document Selected</h3>
+            <p>Select a document from the left navigation panel to inspect pages and compliance evidence.</p>
           </div>
-        ) : (
+        )}
+
+        {document && !isLoading && !loadError && (
           <div
-            className="page-viewport-container"
+            className="canvas-stage-wrapper"
             style={{
-              width: `${viewportDims.width}px`,
-              height: `${viewportDims.height}px`
+              width: viewportDims.width > 0 ? `${viewportDims.width}px` : "auto",
+              height: viewportDims.height > 0 ? `${viewportDims.height}px` : "auto"
             }}
           >
             {document.fileType === "pdf" ? (
@@ -335,27 +388,21 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
                 <img
                   src={imageUrl}
                   alt={document.name}
-                  className="image-viewer-preview"
-                  onLoad={(e) => {
-                    const img = e.currentTarget;
-                    setPageSize({ width: img.naturalWidth, height: img.naturalHeight });
-                    setViewportDims({
-                      width: img.naturalWidth * scale,
-                      height: img.naturalHeight * scale
-                    });
+                  className="raster-doc-img"
+                  style={{
+                    transform: `scale(${scale}) rotate(${pageRotation}deg)`,
+                    transformOrigin: "top left"
                   }}
                 />
               )
             )}
 
-            {/* Bounding-Box Overlay Layer */}
-            <div className="evidence-overlay-layer">
-              {pageEvidence.map((ev) => {
-                if (!ev.boundingBox || pageSize.width === 0 || pageSize.height === 0) {
-                  return null;
-                }
+            {/* Bounding Box Overlays */}
+            {viewportDims.width > 0 &&
+              pageEvidence.map((ev) => {
+                if (!ev.boundingBox) return null;
 
-                const box: ViewportRect | null = transformBBoxToViewport(
+                const rect: ViewportRect | null = transformBBoxToViewport(
                   ev.boundingBox,
                   {
                     pageWidth: pageSize.width,
@@ -365,52 +412,46 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({
                   }
                 );
 
-                if (!box) return null;
+                if (!rect) return null;
 
-                const isSelected = selectedEvidenceId === ev.id;
+                const isSelected = ev.id === selectedEvidenceId;
+                const isLiveActive = Boolean(activeLiveHighlightId && ev.id === activeLiveHighlightId);
+                const isLiveDone = Boolean(
+                  completedLiveHighlightIds && completedLiveHighlightIds.includes(ev.id)
+                );
                 const statusClass = ev.ruleStatus.toLowerCase();
+                const isNearTop = rect.top < 24;
 
                 return (
                   <div
                     key={ev.id}
-                    className={`evidence-bbox ${statusClass} ${isSelected ? "selected" : ""}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Evidence for ${ev.field}: ${ev.ruleStatus}`}
+                    className={`evidence-bbox-overlay ${statusClass} ${isSelected ? "selected" : ""} ${
+                      isLiveActive ? "live-active" : isLiveDone ? "live-done" : ""
+                    }`}
                     style={{
-                      left: `${box.left}px`,
-                      top: `${box.top}px`,
-                      width: `${box.width}px`,
-                      height: `${box.height}px`
+                      left: `${rect.left}px`,
+                      top: `${rect.top}px`,
+                      width: `${rect.width}px`,
+                      height: `${rect.height}px`
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
                       onSelectEvidence(ev);
                       onSelectFinding(ev.ruleId);
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onSelectEvidence(ev);
-                        onSelectFinding(ev.ruleId);
-                      }
-                    }}
-                    title={`${ev.field} (${ev.ruleId}): ${ev.ruleStatus} [${ev.extractionMethod}]`}
+                    title={ev.rawSnippet ? `${ev.ruleId}: ${ev.rawSnippet}` : ev.ruleName}
                   >
-                    <div className="bbox-label">
-                      <span className="bbox-field">{ev.field}</span>
-                      {ev.matchGrade && (
-                        <span className="bbox-grade">{ev.matchGrade}</span>
-                      )}
-                    </div>
+                    <span
+                      className={`bbox-label ${isNearTop ? "inside" : "above"}`}
+                    >
+                      {ev.ruleId} ({ev.ruleStatus})
+                    </span>
                   </div>
                 );
               })}
-            </div>
           </div>
         )}
       </div>
-    </section>
+    </main>
   );
 };
