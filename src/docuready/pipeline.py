@@ -14,6 +14,12 @@ from docuready.domain.models import (
 from docuready.ingest.extractor import DocumentExtractor, detect_document_type
 from docuready.rules.validator import DocuReadyValidator, SchemeConfig
 from docuready.report.redact import get_safe_logger
+from docuready.evidence.duplicate_detector import (
+    DuplicateReport,
+    analyze_packet_duplicates,
+    build_duplicate_findings,
+)
+from docuready.evidence.graph import EvidenceGraph, build_evidence_graph
 
 Tuple_Audit = Tuple[AuditResult, Dict[DocumentType, ExtractedDocument]]
 logger = get_safe_logger("docuready.pipeline")
@@ -45,6 +51,8 @@ class AuditPipeline:
             scheme_config=scheme_config,
             as_of=self.as_of,
         )
+        self.last_duplicate_report: Optional[DuplicateReport] = None
+        self.last_evidence_graph: Optional[EvidenceGraph] = None
 
     def load_and_audit_packet(
         self,
@@ -79,6 +87,7 @@ class AuditPipeline:
         }
 
         extracted_docs: Dict[DocumentType, ExtractedDocument] = {}
+        all_ingested_docs: List[ExtractedDocument] = []
 
         def _emit(payload: Dict[str, Any]) -> None:
             if progress_callback is not None:
@@ -106,6 +115,7 @@ class AuditPipeline:
                 extracted = self.extractor.extract_document(file_path, expected_type=expected_type)
                 target_slot = expected_type or extracted.doc_type
                 extracted_docs[target_slot] = extracted
+                all_ingested_docs.append(extracted)
 
                 # Privacy-safe highlight metadata only (no raw values or snippets)
                 highlights = []
@@ -146,6 +156,17 @@ class AuditPipeline:
         audit_result = self.validator.validate_packet(
             pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
         )
+        # B4: Privacy-first duplicate detection across all ingested files
+        dup_report = analyze_packet_duplicates(all_ingested_docs or list(extracted_docs.values()))
+        dup_findings = build_duplicate_findings(dup_report)
+        if dup_findings:
+            audit_result.findings.extend(dup_findings)
+            audit_result.derive_readiness_from_findings()
+        self.last_duplicate_report = dup_report
+        # B6: Build deterministic evidence relationship graph
+        self.last_evidence_graph = build_evidence_graph(
+            audit_result, extracted_docs, duplicate_report=dup_report, run_id=f"{pid}:run"
+        )
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
         logger.info(
@@ -182,6 +203,15 @@ class AuditPipeline:
         generation_ts = datetime.now().isoformat()
         audit_result = self.validator.validate_packet(
             packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
+        )
+        dup_report = analyze_packet_duplicates(list(new_docs.values()))
+        dup_findings = build_duplicate_findings(dup_report)
+        if dup_findings:
+            audit_result.findings.extend(dup_findings)
+            audit_result.derive_readiness_from_findings()
+        self.last_duplicate_report = dup_report
+        self.last_evidence_graph = build_evidence_graph(
+            audit_result, new_docs, duplicate_report=dup_report, run_id=f"{packet_id}:run"
         )
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)

@@ -96,8 +96,20 @@ def resolve_outcome(
         max_severity, MaxSeverity, "maximum severity"
     )
 
-    # Ambiguity overrides either apparent agreement or disagreement.
-    if grade is MatchGrade.AMBIGUOUS:
+    # Ambiguity, missing, or incomparable match overrides apparent agreement or disagreement.
+    if grade in (MatchGrade.AMBIGUOUS, MatchGrade.MISSING, MatchGrade.INCOMPARABLE):
+        if grade is MatchGrade.MISSING:
+            return ResolvedOutcome(
+                Status.REVIEW,
+                ReasonCode.INSUFFICIENT_DATA.value,
+                "One or more compared fields are missing; human review is required.",
+            )
+        if grade is MatchGrade.INCOMPARABLE:
+            return ResolvedOutcome(
+                Status.REVIEW,
+                ReasonCode.INSUFFICIENT_DATA.value,
+                "The compared values use incompatible units, currencies, or formats.",
+            )
         return ResolvedOutcome(
             Status.REVIEW,
             ReasonCode.EVIDENCE_UNCERTAIN.value,

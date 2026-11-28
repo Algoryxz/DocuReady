@@ -93,6 +93,7 @@ class ExtractedDocument(BaseModel):
     doc_type: DocumentType
     file_path: str
     status: str = "VALID"  # VALID, UNREADABLE, MISSING, CORRUPTED
+    status_reason: Optional[str] = Field(default=None, exclude=True)
     fields: Dict[str, ExtractedField] = Field(default_factory=dict)
     raw_text: str = ""
     page_count: int = 1

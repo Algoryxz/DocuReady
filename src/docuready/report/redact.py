@@ -85,6 +85,8 @@ def redact_field_value(field_name: str, value: Any) -> Any:
         return "₹[REDACTED]"
     if any(k in fn for k in ("name", "father", "mother", "applicant")):
         return "[REDACTED NAME]"
+    if any(k in fn for k in ("pan", "ifsc", "dob", "birth", "certificate_no", "cert_no", "roll_no", "address")):
+        return "[REDACTED]"
     return val_str
 
 
@@ -159,6 +161,10 @@ def redact_text_pii(text: str) -> str:
 
     # 5. Mask currency amounts (₹ or Rs.)
     text = re.sub(r"(?:₹|Rs\.?)\s*[\d,]+(?:\.\d+)?", "₹[REDACTED]", text, flags=re.IGNORECASE)
+
+    # 6. Mask Indian PAN (ABCDE1234F) and IFSC (ABCD0123456) tokens
+    text = re.sub(r"\b[A-Z]{5}\d{4}[A-Z]\b", "[REDACTED PAN]", text)
+    text = re.sub(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", "[REDACTED IFSC]", text)
 
     return text
 

@@ -330,6 +330,22 @@ class DocuReadyValidator:
                     statutory_reference="HSC Examination Board Verification Manual",
                 ))
                 score -= 25
+            elif st1 == "UNREADABLE" or st2 == "UNREADABLE":
+                findings.append(Finding(
+                    rule_id="RULE-DOB-02",
+                    rule_name="Date of Birth Unreadable",
+                    status=FindingStatus.REVIEW,
+                    severity=Severity.REVIEW,
+                    penalty=5,
+                    field="DOB_AMBIGUITY",
+                    documents_involved=[DocumentType.APPLICATION_FORM.value, DocumentType.MARKSHEET.value],
+                    message=f"Unreadable Date of Birth characters detected ('{dob_f_app.raw_value}' vs '{dob_f_mark.raw_value}'); human review required.",
+                    evidence=ev_dob,
+                    remediation="Inspect source document to confirm Date of Birth.",
+                    statutory_reference="ISO 8601 Date Standard & NSP Portal Format Requirement",
+                    match_grade=MatchGrade.AMBIGUOUS,
+                ))
+                score -= 5
             elif cmp_dob["grade"] == MatchGrade.AMBIGUOUS:
                 findings.append(Finding(
                     rule_id="RULE-DOB-02",
@@ -476,7 +492,9 @@ class DocuReadyValidator:
                     ]
                     tol = getattr(self.scheme, "income_tolerance", 0.0)
                     inc_cmp = compare_amounts(cert_val, app_val, tolerance=tol, is_uncertain=inc_f_cert.is_uncertain or inc_f_app.is_uncertain)
-                    if abs(cert_val - app_val) > 1.0:
+                    if inc_cmp["grade"] == MatchGrade.CONFLICT or (
+                        abs(cert_val - app_val) > max(1.0, tol) and (inc_f_cert.is_uncertain or inc_f_app.is_uncertain)
+                    ):
                         if inc_f_cert.is_uncertain or inc_f_app.is_uncertain:
                             findings.append(Finding(
                                 rule_id="RULE-INC-MISMATCH-UNCERTAIN",
@@ -564,7 +582,11 @@ class DocuReadyValidator:
                 else:
                     age_days = (effective_as_of - p_date).days
                     age_years = age_days / 365.25
-                    if age_years > self.scheme.income_cert_validity_years:
+                    try:
+                        expiry_date = p_date.replace(year=p_date.year + int(self.scheme.income_cert_validity_years))
+                    except ValueError:
+                        expiry_date = p_date.replace(year=p_date.year + int(self.scheme.income_cert_validity_years), day=28)
+                    if effective_as_of > expiry_date:
                         findings.append(Finding(
                             rule_id="RULE-EXP-01",
                             rule_name="Income Certificate Statutory Validity Period",

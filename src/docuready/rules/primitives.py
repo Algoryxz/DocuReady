@@ -706,9 +706,34 @@ def eval_within_validity(
             message=f"Issue date '{f.raw_value}' on {doc_label} is unreadable or malformed.",
         )
 
+    if p_date > context.as_of:
+        return PrimitiveResult(
+            raw=Raw.VIOLATED,
+            evidence_state=ev_state,
+            field_name="CERTIFICATE_EXPIRY",
+            documents_involved=[doc_label],
+            evidence=ev,
+            message=f"{doc_label} has an invalid future issue date ({p_date}); audit reference date is {context.as_of}.",
+        )
+
     age_days = (context.as_of - p_date).days
     age_years = age_days / 365.25
     age_months = age_days / (365.25 / 12.0)
+
+    def _add_calendar_years(start: date, years: int) -> date:
+        try:
+            return start.replace(year=start.year + years)
+        except ValueError:
+            # Handle Feb 29 -> Feb 28 on non-leap target year
+            return start.replace(year=start.year + years, day=28)
+
+    def _add_calendar_months(start: date, months: int) -> date:
+        import calendar
+        total_months = (start.month - 1) + months
+        target_year = start.year + total_months // 12
+        target_month = (total_months % 12) + 1
+        last_day = calendar.monthrange(target_year, target_month)[1]
+        return date(target_year, target_month, min(start.day, last_day))
 
     val_years = params.get("validity_years")
     val_months = params.get("validity_months")
@@ -716,7 +741,12 @@ def eval_within_validity(
 
     if val_years is not None:
         max_years = float(val_years)
-        if age_years > max_years:
+        expired = (
+            context.as_of > _add_calendar_years(p_date, int(max_years))
+            if max_years.is_integer()
+            else age_years > max_years
+        )
+        if expired:
             return PrimitiveResult(
                 raw=Raw.VIOLATED,
                 evidence_state=ev_state,
@@ -736,7 +766,12 @@ def eval_within_validity(
 
     if val_months is not None:
         max_months = float(val_months)
-        if age_months > max_months:
+        expired = (
+            context.as_of > _add_calendar_months(p_date, int(max_months))
+            if max_months.is_integer()
+            else age_months > max_months
+        )
+        if expired:
             return PrimitiveResult(
                 raw=Raw.VIOLATED,
                 evidence_state=ev_state,
@@ -987,7 +1022,7 @@ def eval_numeric_consistency(
         diff = abs(primary_val - val2)
         max_allowed = max(tolerance, (primary_val * tol_pct / 100.0) if tol_pct > 0 else 0.0)
 
-        if diff > max(1.0, max_allowed):
+        if diff > max_allowed:
             if is_any_unc or primary_f.is_uncertain or f2.is_uncertain:
                 return PrimitiveResult(
                     raw=Raw.VIOLATED,
@@ -1001,7 +1036,7 @@ def eval_numeric_consistency(
             return PrimitiveResult(
                 raw=Raw.VIOLATED,
                 match_grade=MatchGrade.CONFLICT,
-                evidence_state=EvidenceState.VERIFIED,
+                evidence_state=weakest,
                 field_name="INCOME_MISMATCH",
                 documents_involved=[primary_doc, doc2],
                 evidence=ev_both,
@@ -1101,6 +1136,16 @@ def eval_age_on(
         )
 
     # Age calculation
+    if p_dob > ref_date:
+        return PrimitiveResult(
+            raw=Raw.VIOLATED,
+            evidence_state=ev_state,
+            field_name="AGE_ELIGIBILITY",
+            documents_involved=[doc_label],
+            evidence=ev,
+            message=f"Date of birth ({p_dob}) is in the future relative to reference date {ref_date}.",
+        )
+
     age = (
         ref_date.year
         - p_dob.year

@@ -59,6 +59,8 @@ class MatchGrade(str, Enum):
     COMPATIBLE = "COMPATIBLE"
     CONFLICT = "CONFLICT"
     AMBIGUOUS = "AMBIGUOUS"
+    MISSING = "MISSING"
+    INCOMPARABLE = "INCOMPARABLE"
 
 
 class MaxSeverity(str, Enum):
