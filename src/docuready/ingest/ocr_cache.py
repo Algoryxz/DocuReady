@@ -16,6 +16,7 @@ import copy
 import hashlib
 import json
 import os
+import subprocess
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -30,6 +31,31 @@ from docuready.ingest.tesseract_discovery import (
 )
 
 CACHE_SCHEMA_VERSION = "1.0"
+_VERSION_LOCK = threading.Lock()
+_VERSION_CACHE: Dict[Tuple[str, float], str] = {}
+
+
+def get_cached_tesseract_version() -> str:
+    """Returns Tesseract version string, cached by (binary_path, mtime) to avoid per-lookup subprocess overhead."""
+    tess_bin, _ = find_tesseract_binary_with_source()
+    if tess_bin is None or not tess_bin.is_file():
+        return "unavailable"
+    try:
+        mtime = tess_bin.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    cache_k = (str(tess_bin), mtime)
+    with _VERSION_LOCK:
+        if cache_k in _VERSION_CACHE:
+            return _VERSION_CACHE[cache_k]
+    try:
+        out = subprocess.check_output([str(tess_bin), "--version"], text=True, timeout=5)
+        ver = out.splitlines()[0].strip() if out else "unknown"
+    except Exception:
+        ver = "unknown"
+    with _VERSION_LOCK:
+        _VERSION_CACHE[cache_k] = ver
+    return ver
 
 
 def _compute_image_content_hash(img: Image.Image) -> str:
@@ -39,8 +65,12 @@ def _compute_image_content_hash(img: Image.Image) -> str:
     return h.hexdigest()
 
 
+_TD_HASH_LOCK = threading.Lock()
+_TD_HASH_CACHE: Dict[Tuple[str, float, int], str] = {}
+
+
 def _resolve_traineddata_hashes(lang: str) -> Dict[str, str]:
-    """Computes SHA-256 hashes of all traineddata files for the requested languages."""
+    """Computes SHA-256 hashes of all traineddata files for the requested languages (cached by path, mtime, size)."""
     tess_bin, _ = find_tesseract_binary_with_source()
     tessdata_dir: Optional[Path] = None
     if tess_bin is not None:
@@ -53,7 +83,18 @@ def _resolve_traineddata_hashes(lang: str) -> Dict[str, str]:
         if tessdata_dir is not None:
             td_file = tessdata_dir / f"{code}.traineddata"
             if td_file.is_file():
-                hashes[code] = _file_sha256(td_file)
+                try:
+                    st = td_file.stat()
+                    tk = (str(td_file), st.st_mtime, st.st_size)
+                except OSError:
+                    tk = (str(td_file), 0.0, 0)
+                with _TD_HASH_LOCK:
+                    cached = _TD_HASH_CACHE.get(tk)
+                if cached is None:
+                    cached = _file_sha256(td_file)
+                    with _TD_HASH_LOCK:
+                        _TD_HASH_CACHE[tk] = cached
+                hashes[code] = cached
                 continue
         hashes[code] = "missing"
     return hashes
@@ -91,11 +132,12 @@ class OCRResultCache:
         preprocessing: str = "none",
         crop_geometry: Optional[Tuple[int, int, int, int]] = None,
         ocr_flags: str = "",
-        tesseract_version: str = "unknown",
+        tesseract_version: Optional[str] = None,
         traineddata_hashes: Optional[Dict[str, str]] = None,
         namespace: str = "default",
     ) -> str:
         td_hashes = traineddata_hashes if traineddata_hashes is not None else _resolve_traineddata_hashes(lang)
+        t_ver = tesseract_version if tesseract_version is not None else get_cached_tesseract_version()
         key_obj = {
             "schema": CACHE_SCHEMA_VERSION,
             "namespace": namespace,
@@ -106,7 +148,7 @@ class OCRResultCache:
             "preprocessing": preprocessing,
             "crop_geometry": list(crop_geometry) if crop_geometry is not None else None,
             "ocr_flags": ocr_flags,
-            "tesseract_version": str(tesseract_version),
+            "tesseract_version": str(t_ver),
             "traineddata_hashes": td_hashes,
         }
         canonical = json.dumps(key_obj, sort_keys=True, separators=(",", ":"))

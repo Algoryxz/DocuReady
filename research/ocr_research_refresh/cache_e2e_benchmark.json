@@ -1,0 +1,98 @@
+{
+  "digital_3page": {
+    "pdf": "01_digital_3page.pdf",
+    "output_equivalent": true,
+    "uncached_p50_ms": 9.73,
+    "uncached_ocr_calls_5_runs": 0,
+    "cached_cold_ms": 16.92,
+    "cached_cold_ocr_calls": 0,
+    "cached_cold_stats": {
+      "entries": 0,
+      "max_entries": 64,
+      "hits": 0,
+      "misses": 0
+    },
+    "cached_warm_iterations": 20,
+    "cached_warm_p50_ms": 18.8,
+    "cached_warm_p95_ms": 49.58,
+    "cached_warm_ocr_calls": 0,
+    "cached_warm_stats": {
+      "entries": 0,
+      "max_entries": 64,
+      "hits": 0,
+      "misses": 0
+    },
+    "speedup_warm_vs_uncached": 0.52,
+    "modified_doc_ms": 1896.99,
+    "modified_doc_ocr_calls": 1,
+    "peak_traced_mb": 0.05
+  },
+  "scanned_3page": {
+    "pdf": "02_scanned_3page.pdf",
+    "output_equivalent": true,
+    "uncached_p50_ms": 4193.05,
+    "uncached_ocr_calls_5_runs": 15,
+    "cached_cold_ms": 5289.28,
+    "cached_cold_ocr_calls": 3,
+    "cached_cold_stats": {
+      "entries": 3,
+      "max_entries": 64,
+      "hits": 0,
+      "misses": 3
+    },
+    "cached_warm_iterations": 20,
+    "cached_warm_p50_ms": 233.94,
+    "cached_warm_p95_ms": 327.66,
+    "cached_warm_ocr_calls": 0,
+    "cached_warm_stats": {
+      "entries": 3,
+      "max_entries": 64,
+      "hits": 60,
+      "misses": 3
+    },
+    "speedup_warm_vs_uncached": 17.92,
+    "modified_doc_ms": 56.89,
+    "modified_doc_ocr_calls": 0,
+    "peak_traced_mb": 12.54
+  },
+  "mixed_3page": {
+    "pdf": "03_digital_scanned_digital.pdf",
+    "output_equivalent": true,
+    "uncached_p50_ms": 1256.33,
+    "uncached_ocr_calls_5_runs": 5,
+    "cached_cold_ms": 1476.49,
+    "cached_cold_ocr_calls": 1,
+    "cached_cold_stats": {
+      "entries": 1,
+      "max_entries": 64,
+      "hits": 0,
+      "misses": 1
+    },
+    "cached_warm_iterations": 20,
+    "cached_warm_p50_ms": 72.59,
+    "cached_warm_p95_ms": 126.92,
+    "cached_warm_ocr_calls": 0,
+    "cached_warm_stats": {
+      "entries": 1,
+      "max_entries": 64,
+      "hits": 20,
+      "misses": 1
+    },
+    "speedup_warm_vs_uncached": 17.31,
+    "modified_doc_ms": 1653.36,
+    "modified_doc_ocr_calls": 1,
+    "peak_traced_mb": 12.52
+  },
+  "adaptive_ocr_en_000": {
+    "uncached_p50_ms": 145.84,
+    "cached_cold_ms": 158.65,
+    "cached_warm_p50_ms": 114.24,
+    "cached_warm_p95_ms": 180.07,
+    "cache_stats": {
+      "entries": 2,
+      "max_entries": 32,
+      "hits": 40,
+      "misses": 2
+    }
+  }
+}

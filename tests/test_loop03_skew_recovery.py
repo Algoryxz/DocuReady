@@ -191,7 +191,7 @@ def test_repeated_deskew_memory_stability():
         "    return orig_deskew(*args, **kwargs)\n"
         "ext_mod.estimate_skew_angle = wrapped_estimate\n"
         "ext_mod.deskew_image = wrapped_deskew\n"
-        "ext = ext_mod.DocumentExtractor()\n"
+        "ext = ext_mod.DocumentExtractor(enable_ocr_cache=False)\n"
         "def validate_res(res, phase, idx):\n"
         "    assert res is not None, f'{phase}[{idx}] returned None'\n"
         "    method = getattr(res.extraction_method, 'value', res.extraction_method)\n"

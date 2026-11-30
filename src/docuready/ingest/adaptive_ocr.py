@@ -29,6 +29,7 @@ import numpy as np
 import pytesseract
 from PIL import Image
 
+from docuready.ingest.ocr_cache import OCRResultCache, get_global_ocr_cache
 from docuready.ingest.region_ocr import ocr_page_by_regions
 from docuready.ingest.script_router import (
     RE_DEVANAGARI,
@@ -560,6 +561,9 @@ def execute_adaptive_ocr(
     native_text: Optional[str] = None,
     native_blocks: Optional[List[Dict[str, Any]]] = None,
     enable_fallback: bool = True,
+    enable_cache: bool = True,
+    ocr_cache: Optional[OCRResultCache] = None,
+    cache_namespace: str = "default",
 ) -> Tuple[Dict[str, List[Any]], StrategyDecisionRecord]:
     """
     Executes the complete adaptive OCR pipeline: profiles the document, selects the optimal
@@ -589,20 +593,41 @@ def execute_adaptive_ocr(
     strategy = decision.selected_strategy
     lang = decision.selected_lang
 
+    active_cache = (ocr_cache if ocr_cache is not None else get_global_ocr_cache()) if enable_cache else None
+
     def _run_image_to_data(target_img: Image.Image, target_lang: str, psm: Optional[int] = None) -> Dict[str, List[Any]]:
         tw, th = target_img.size
         eff_psm = psm if psm is not None else (6 if (th < 250 or (tw / max(1, th)) > 3.5) else 3)
+        cache_key: Optional[str] = None
+        if active_cache is not None and pytesseract.image_to_data is _ORIG_PYTESSERACT_IMAGE_TO_DATA:
+            cache_key = active_cache.build_key(
+                target_img,
+                lang=target_lang,
+                psm=eff_psm,
+                dpi=dpi,
+                preprocessing="adaptive_ocr",
+                namespace=cache_namespace,
+            )
+            cached = active_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
         if pytesseract.image_to_data is _ORIG_PYTESSERACT_IMAGE_TO_DATA:
             tsv_data = _PROBE_ENGINE.recognize_tsv(target_img, lang=target_lang, psm=eff_psm)
             if tsv_data is not None:
+                if active_cache is not None and cache_key is not None and any(str(w).strip() for w in tsv_data.get("text", [])):
+                    active_cache.put(cache_key, tsv_data)
                 return tsv_data
-        return pytesseract.image_to_data(
+        res = pytesseract.image_to_data(
             target_img,
             lang=target_lang,
             config=f"--psm {eff_psm}" if eff_psm != 3 else "",
             output_type=pytesseract.Output.DICT,
             timeout=15,
         )
+        if active_cache is not None and cache_key is not None and any(str(w).strip() for w in res.get("text", [])):
+            active_cache.put(cache_key, res)
+        return res
 
     if strategy == "ABSTAIN_UNREADABLE":
         decision.total_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)

@@ -30,9 +30,11 @@ from docuready.ingest.tesseract_discovery import (
     normalize_ocr_langs,
 )
 from docuready.ingest.deskew import estimate_skew_angle, deskew_image, transform_bbox_inverse
+from docuready.ingest.ocr_cache import OCRResultCache, get_global_ocr_cache
 
 # Configure local Tesseract binary path dynamically
 configure_pytesseract()
+_ORIG_PYTESSERACT_IMAGE_TO_DATA = pytesseract.image_to_data
 
 
 def detect_document_type(text: str) -> Optional[DocumentType]:
@@ -331,17 +333,22 @@ def extract_token_baseline_slope(data: dict, min_pairs: int = 3) -> Optional[flo
     return None
 
 
-def _ocr_page(page: pymupdf.Page, dpi: int = 200, preferred_lang: Optional[str] = None, lang: Optional[str] = None) -> PageOCRData:
+def _ocr_page(
+    page: pymupdf.Page,
+    dpi: int = 200,
+    preferred_lang: Optional[str] = None,
+    lang: Optional[str] = None,
+    ocr_cache: Optional[OCRResultCache] = None,
+    cache_namespace: str = "default",
+) -> PageOCRData:
     """Renders page to image with direct buffer decoding, fast-path upright verification, deskew recovery, auto-orientation fallback, and timeouts."""
+    configure_pytesseract()
     effective_lang = lang or preferred_lang or "eng"
     lang_to_use = normalize_ocr_langs(effective_lang)
     rect = page.rect
     # Security check: Page bomb protection against excessive dimensions
-    if rect.width > MAX_PIXEL_DIMENSION or rect.height > MAX_PIXEL_DIMENSION:
-        # Fallback to standard 72 DPI to avoid memory explosion
-        pix = page.get_pixmap(dpi=72)
-    else:
-        pix = page.get_pixmap(dpi=dpi)
+    effective_dpi = 72 if (rect.width > MAX_PIXEL_DIMENSION or rect.height > MAX_PIXEL_DIMENSION) else dpi
+    pix = page.get_pixmap(dpi=effective_dpi)
 
     try:
         # Direct buffer access: eliminates BytesIO + PNG encode/decode overhead (~25-30ms)
@@ -350,6 +357,55 @@ def _ocr_page(page: pymupdf.Page, dpi: int = 200, preferred_lang: Optional[str] 
         img = PIL.Image.open(io.BytesIO(pix.tobytes()))
     finally:
         pix = None  # Free native C pixmap memory immediately
+
+    cache_key: Optional[str] = None
+    if ocr_cache is not None:
+        cache_key = ocr_cache.build_key(
+            img,
+            lang=lang_to_use,
+            psm=3,
+            dpi=effective_dpi,
+            preprocessing="auto_deskew_osd",
+            namespace=cache_namespace,
+        )
+        cached_payload = ocr_cache.get(cache_key)
+        if cached_payload is not None:
+            meta = cached_payload.get("_meta") or {}
+            img.close()
+            return PageOCRData(
+                cached_payload,
+                dpi=dpi,
+                rotation_applied=int(meta.get("rotation_applied", 0)),
+                ocr_lang=lang_to_use,
+                ocr_error=None,
+                skew_angle=float(meta.get("skew_angle", 0.0)),
+                orig_size=tuple(meta["orig_size"]) if meta.get("orig_size") else None,
+                rot_size=tuple(meta["rot_size"]) if meta.get("rot_size") else None,
+            )
+
+    def _store_if_valid(
+        res_data: Dict[str, Any],
+        rot_app: int = 0,
+        skew_ang: float = 0.0,
+        o_sz: Optional[Tuple[int, int]] = None,
+        r_sz: Optional[Tuple[int, int]] = None,
+        err: Optional[str] = None,
+    ) -> None:
+        if ocr_cache is None or cache_key is None or err is not None:
+            return
+        if not res_data or not any(str(w).strip() for w in res_data.get("text", [])):
+            return
+        payload = {
+            k: list(res_data.get(k, []))
+            for k in ("text", "conf", "left", "top", "width", "height")
+        }
+        payload["_meta"] = {
+            "rotation_applied": rot_app,
+            "skew_angle": skew_ang,
+            "orig_size": list(o_sz) if o_sz else None,
+            "rot_size": list(r_sz) if r_sz else None,
+        }
+        ocr_cache.put(cache_key, payload)
 
     try:
         rot_applied = 0
@@ -367,6 +423,7 @@ def _ocr_page(page: pymupdf.Page, dpi: int = 200, preferred_lang: Optional[str] 
         # Step 2: Conservative Fast-Path check
         # If the page is demonstrably upright with high token confidence and horizontal geometry, skip OSD and deskew!
         if _is_demonstrably_upright(data):
+            _store_if_valid(data, err=ocr_error)
             return PageOCRData(data, dpi=dpi, rotation_applied=0, ocr_lang=lang_to_use, ocr_error=ocr_error)
 
         # Step 3: Skew Analysis & Recovery for non-orthogonal rotations
@@ -388,6 +445,7 @@ def _ocr_page(page: pymupdf.Page, dpi: int = 200, preferred_lang: Optional[str] 
                 deskew_valid_count = sum(1 for w, c in zip(deskew_data.get("text", []), deskew_data.get("conf", [])) if str(w).strip() and float(c) >= 0)
                 initial_valid_count = sum(1 for w, c in zip(data.get("text", []), data.get("conf", [])) if str(w).strip() and float(c) >= 0)
                 if _is_demonstrably_upright(deskew_data) or deskew_valid_count > initial_valid_count:
+                    _store_if_valid(deskew_data, skew_ang=corr_angle, o_sz=o_sz, r_sz=r_sz, err=ocr_error)
                     return PageOCRData(
                         deskew_data,
                         dpi=dpi,
@@ -450,6 +508,7 @@ def _ocr_page(page: pymupdf.Page, dpi: int = 200, preferred_lang: Optional[str] 
         except Exception:
             pass  # Graceful fallback: retain initial token data if OSD fails or times out
 
+        _store_if_valid(data, rot_app=rot_applied, err=ocr_error)
         return PageOCRData(
             data,
             dpi=dpi,
@@ -548,13 +607,24 @@ class DocumentExtractor:
         dpi: int = 200,
         low_conf_threshold: float = 0.70,
         tau_abstain: float = 0.45,
-        operating_mode: str = "CALIBRATED_LABEL_AWARE"
+        operating_mode: str = "CALIBRATED_LABEL_AWARE",
+        enable_ocr_cache: bool = True,
+        ocr_cache: Optional[OCRResultCache] = None,
+        cache_namespace: str = "default",
     ):
         self.dpi = dpi
         self.low_conf_threshold = low_conf_threshold
         self.tau_abstain = tau_abstain
         self.operating_mode = operating_mode
         self.calibrator = ConfidenceCalibrator(tau_high=low_conf_threshold, tau_abstain=tau_abstain)
+        self.enable_ocr_cache = enable_ocr_cache
+        self._explicit_ocr_cache = ocr_cache is not None
+        self.ocr_cache: Optional[OCRResultCache] = (
+            (ocr_cache if ocr_cache is not None else get_global_ocr_cache())
+            if enable_ocr_cache
+            else None
+        )
+        self.cache_namespace = cache_namespace
 
     def extract_document(
         self,
@@ -763,13 +833,30 @@ class DocumentExtractor:
                                     finally:
                                         pix = None
                                     try:
-                                        reg_data = pytesseract.image_to_data(
-                                            crop_im,
-                                            lang=normalize_ocr_langs(doc_ocr_lang),
-                                            config="--psm 6",
-                                            output_type=pytesseract.Output.DICT,
-                                            timeout=OCR_TIMEOUT_SECONDS,
-                                        )
+                                        norm_lang = normalize_ocr_langs(doc_ocr_lang)
+                                        reg_data = None
+                                        reg_key = None
+                                        if self.ocr_cache is not None:
+                                            reg_key = self.ocr_cache.build_key(
+                                                crop_im,
+                                                lang=norm_lang,
+                                                psm=6,
+                                                dpi=self.dpi,
+                                                preprocessing="hybrid_region",
+                                                crop_geometry=(int(img_rect.x0), int(img_rect.y0), int(img_rect.x1), int(img_rect.y1)),
+                                                namespace=self.cache_namespace,
+                                            )
+                                            reg_data = self.ocr_cache.get(reg_key)
+                                        if reg_data is None:
+                                            reg_data = pytesseract.image_to_data(
+                                                crop_im,
+                                                lang=norm_lang,
+                                                config="--psm 6",
+                                                output_type=pytesseract.Output.DICT,
+                                                timeout=OCR_TIMEOUT_SECONDS,
+                                            )
+                                            if self.ocr_cache is not None and reg_key is not None and any(str(w).strip() for w in reg_data.get("text", [])):
+                                                self.ocr_cache.put(reg_key, reg_data)
                                     finally:
                                         crop_im.close()
                                     reg_ocr = PageOCRData(reg_data, dpi=self.dpi, ocr_lang=doc_ocr_lang)
@@ -788,7 +875,18 @@ class DocumentExtractor:
                                     pass
                         ordered_page_texts.append("\n".join(page_parts))
                     else:
-                        p_ocr = _ocr_page(p, dpi=self.dpi, preferred_lang=doc_ocr_lang)
+                        active_page_cache = (
+                            self.ocr_cache
+                            if (self._explicit_ocr_cache or pytesseract.image_to_data is _ORIG_PYTESSERACT_IMAGE_TO_DATA)
+                            else None
+                        )
+                        p_ocr = _ocr_page(
+                            p,
+                            dpi=self.dpi,
+                            preferred_lang=doc_ocr_lang,
+                            ocr_cache=active_page_cache,
+                            cache_namespace=self.cache_namespace,
+                        )
                         ocr_pages_with_num.append((p_num, p_ocr))
                         if p_ocr.ocr_error:
                             ocr_errors.append(p_ocr.ocr_error)
