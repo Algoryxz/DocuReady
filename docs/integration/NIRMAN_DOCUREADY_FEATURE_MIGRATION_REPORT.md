@@ -39,9 +39,16 @@ All completed and compatible DocuReady engineering work from NIRMAN 6.0 has been
 - **Python Suites (`test_loop03_skew_recovery.py`, `test_loop04_deskew_reliability.py`, `test_a4_*`, `test_a5_*`, `test_a6_*`, `test_a7_*`, `test_redaction_safe_logging.py`, `test_golden_baseline.py`, `test_indic_applicant_extraction.py`, `test_normalizer.py`, `test_package_contract.py`):** **99 passed, 1 skipped** in `56.76s` (1 local Tesseract skip).
 - **Desktop (`lint:types`, `test:fast`, `npm test`, Vite renderer build):**
   - `npm run lint:types`: `0` errors.
-  - `npm run test:fast`: **45 passed, 0 failed**.
-  - `npm test`: **46 passed, 0 failed** in `18.22s` (`packaged_sidecar.test.ts` skipped packaged binary locally because `docuready_sidecar.exe` is not built locally).
-  - `npx vite build --config vite.renderer.config.ts`: built in `462ms`.
+  - `npm test`: **47 passed, 0 failed** in `33.08s` (including `a8_e2e_acceptance.test.ts`).
+  - `npx vite build --config vite.renderer.config.ts`: built in `548ms`.
+- **PyInstaller Packaged Sidecar Qualification (`PyInstaller 6.22.3`):**
+  - Built `sidecar/docuready_sidecar.spec` -> `docuready_sidecar.exe` (`18,028,981` bytes) with bundled `packs/generic.demo`, `packs/odisha.subhadra`, and `tesseract/tesseract.exe` (`5.4.0.20240606`).
+  - `packaged_sidecar.test.ts`: **1 passed, 0 failed** (`10.64s`, including `workflow_replace_document` success + recoverable failure).
+  - Isolated clean-temp-dir run (`cwd=%TEMP%`, `PYTHONPATH=""`): `health`, `list_schemes`, `get_scheme("odisha.subhadra")`, and `shutdown` all succeeded with exit code `0`.
+- **A8 Formal Contracts & E2E Acceptance:**
+  - Created `docs/07-DOCUREADY-2.0/INTERFACE_CONTRACTS.md`, `tests/test_a8_contract_and_e2e.py` (**2 passed**), and `apps/desktop/tests/a8_e2e_acceptance.test.ts`.
+- **Licensing Gate (`LICENSING_REVIEW_REPORT.md`):**
+  - Documented `pymupdf==2.1` (AGPLv3) provenance and obligations; gate remains **`OPEN`**.
 
 ---
 
