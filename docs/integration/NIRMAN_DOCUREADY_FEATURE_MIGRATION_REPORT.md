@@ -57,3 +57,29 @@ All completed and compatible DocuReady engineering work from NIRMAN 6.0 has been
 - **A7 Status:** Remains **`IN PROGRESS`** pending final integrated review and live Electron `BrowserWindow` interactive click-through verification (component/IPC/sidecar/Python chains are tested; live GUI window click-through was not run).
 - **DI-01–DI-11:** Deferred intelligence expansion roadmap items; not implemented in this consolidation.
 - **AGPLv3 / PyMuPDF Licensing Gate:** Remains `OPEN` (`LICENSING_DECISION.md`).
+
+---
+
+## 4. PR #105 CodeRabbit Review Disposition (19/19 Threads)
+
+| # | Finding | Valid? | Fix / Disposition | Regression Test | Evidence |
+|---|---|---|---|---|---|
+| 1 | Case-only Windows filename collisions during workflow staging/upload | Yes | Normalized case-insensitive collision checks in `WorkspaceManager.stageWorkflowDocuments` (`workspace.ts`) & `ApplicantWorkflowManager.add_documents` (`workflow.py`) | `workspace.test.ts`, `test_pr105_coderabbit_remediation.py` | `npm test` (49/49), `pytest` (10/10) |
+| 2 | Workflow `asOf` / `as_of` not propagated through `validate` / `execute` | Yes | Added optional `as_of` / `asOf` to `workflow.py`, `docuready_sidecar.py`, `types.ts`, `preload.ts`, `sidecar.ts`, `ipc.ts`, `main.tsx` | `a7_report_export_dto.test.ts`, `test_pr105_coderabbit_remediation.py` | `npm test` (49/49), `pytest` (10/10) |
+| 3 | `audit:cancel` & `report:export` failed for `app-*` workflow sessions | Yes | Cached validated `RedactedAuditResult` for `app-*` in `ipc.ts`; updated `audit:cancel` & `renderer/main.tsx` | `a7_report_export_dto.test.ts` | `npm test` (49/49) |
+| 4 | Sidecar `shutdown` leaked internally-created temp `ApplicantWorkflowManager` workspace | Yes | Added `_owns_base_workspace` & `cleanup_owned_workspace()` in `workflow.py`, invoked on sidecar `shutdown` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 5 | `redact_audit_result_dict` left `slot_statuses[].assigned_document`, `duplicate_documents`, `reason` & applicant filenames unmasked | Yes | Added `_redact_evidence_filename()` and masked `slot_statuses` fields in `src/docuready/report/redact.py` | `tests/test_a7_phase3_report_redaction.py` | `pytest` (26/26 privacy suite) |
+| 6 | Incomplete `RedactedFinding` fixture in `finding_panel.test.ts` | Yes | Completed required `message`, `evidence`, `remediation`, `statutory_reference`, `reason_code` fields | `apps/desktop/tests/finding_panel.test.ts` | `npm run lint:types` (0 errors), `npm test` |
+| 7 | Bare `नाम`/`ନାମ` regex matched parent-name lines before applicant name | Yes | Anchored bare generic labels to line start (`^\s*(?:नाम\|ନାମ)\s*[:\|\-]\s*([^\n,;]+)`) in `extractor.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 8 | CLI `--pack` passed `pack=loaded_pack`, dropping `sources.yaml` | Yes | Passed `pack_dir=ocr_pack_path` to `AuditPipeline` in `src/docuready/interfaces/cli.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 9 | `_script_set()` grouped Bengali/Gujarati/etc. into `INDIC_OTHER` | Yes | Separated Unicode Indic script blocks (`BENGALI`, `GURMUKHI`, `GUJARATI`, `TAMIL`, `TELUGU`, `KANNADA`, `MALAYALAM`) in `normalizer.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 10 | `normalize_name()` split Indic words on internal ZWNJ/ZWJ | Yes | Ignored `\u200c` / `\u200d` inside `normalize_name()` in `src/docuready/normalize/normalizer.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 11 | Wheel installation lacked bundled `generic.demo` default pack | Yes | Bundled `src/docuready/_bundled_packs/generic.demo`, updated `pyproject.toml`, `MANIFEST.in`, `pipeline.py`, `workflow.py` | Isolated wheel install + `docuready audit --json` | Wheel CLI exited `1` (`NEEDS_CHECKS`) with `PYTHONPATH=""` |
+| 12 | `replace_document_and_reaudit()` dropped `duplicate_slots` | Yes | Tracked `_last_duplicate_slots` and added `duplicate_slots` param in `src/docuready/pipeline.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 13 | `.jpeg` files skipped in `load_and_audit_packet()` scan | Yes | Added `".jpeg"` to `load_and_audit_packet()` in `src/docuready/pipeline.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 14 | `list_available_schemes()` failed entirely if one pack directory was incomplete | Yes | Added per-pack `(PackLoadError, ValueError, OSError)` guard with warning log in `workflow.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 15 | `select_scheme()` retained stale slot bindings (`requested_slot_id`, etc.) | Yes | Cleared `requested_slot_id`, `assigned_slot_id`, `slot_assignment_status` on active docs in `workflow.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 16 | Partial batch failure in `add_documents()` left stale `audit_result` | Yes | Committed each accepted file atomically and invalidated `audit_result` per accepted file in `workflow.py` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 17 | Duplicate collision check & `.staging/` cleanup in `add_documents()` | Yes | Checked `active_lower_names` / `dest.exists()` before copying and wrapped `.staging/` cleanup in `finally` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
+| 18 | `handleInspectEvidence` / `handleSelectFinding` kept stale `targetPage` when `pageNumber` was `null` | Yes | Reset `setTargetPage(1)` when `pageNumber` is null/absent in `apps/desktop/src/renderer/main.tsx` | Typecheck + Vite build | `npm run lint:types`, `vite build` |
+| 19 | Silent `return;` on missing synthetic fixtures in `a8_e2e_acceptance.test.ts` | Yes | Replaced silent skip with explicit `assert.ok(existsSync.existsSync(...))` | `apps/desktop/tests/a8_e2e_acceptance.test.ts` | `npm test` (49/49) |

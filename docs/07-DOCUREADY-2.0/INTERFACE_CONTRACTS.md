@@ -18,8 +18,8 @@ Transport: UTF-8 JSON Lines over `stdin`/`stdout` (`MAX_REQUEST_BYTES = 1_048_57
 | `workflow_start` | `{ scheme_id: string, as_of?: string }` | `{ session: ApplicantSessionState }` | 15,000 ms |
 | `workflow_select_scheme` | `{ app_id: string, scheme_id: string }` | `{ session: ApplicantSessionState }` | 15,000 ms |
 | `workflow_add_documents` | `{ app_id: string, file_paths: string[] }` | `{ session: ApplicantSessionState, upload: UploadResult }` | 30,000 ms |
-| `workflow_validate` | `{ app_id: string }` | `{ session: ApplicantSessionState }` | 60,000 ms |
-| `workflow_execute` | `{ app_id: string }` | `{ session: ApplicantSessionState }` | 120,000 ms |
+| `workflow_validate` | `{ app_id: string, as_of?: string }` | `{ session: ApplicantSessionState }` | 60,000 ms |
+| `workflow_execute` | `{ app_id: string, as_of?: string }` | `{ session: ApplicantSessionState }` | 120,000 ms |
 | `workflow_replace_document` | `{ app_id: string, file_path: string, target_doc_id?: string, slot_id?: string, reaudit?: boolean }` | `{ session: ApplicantSessionState }` | 120,000 ms |
 | `workflow_get_session` | `{ app_id: string }` | `{ session: ApplicantSessionState }` | 15,000 ms |
 | `audit_packet` | `{ packet_dir: string, packet_id?: string, as_of: string, scheme_id?: string, pack_dir?: string, allow_draft?: boolean, use_legacy_validator?: boolean }` | `{ audit: RedactedAuditResult, documents: ExtractedDocumentSummary[] }` | 120,000 ms |
@@ -37,15 +37,15 @@ Every IPC channel validates `validateIpcSender()` before executing business logi
 | `startApplication(schemeId, asOf?)` | `workflow:start` | Non-empty `schemeId` |
 | `selectScheme(appId, schemeId)` | `workflow:select-scheme` | Non-empty `appId`, `schemeId` |
 | `addWorkflowDocuments(appId, documentIds)` | `workflow:add-documents` | Non-empty `appId`, non-empty `documentIds[]`; staged in `WorkspaceManager.stageWorkflowDocuments` with `finally` cleanup |
-| `validateWorkflowDocuments(appId)` | `workflow:validate` | Non-empty `appId` |
-| `executeWorkflowScheme(appId)` | `workflow:execute` | Non-empty `appId` |
+| `validateWorkflowDocuments(appId, asOf?)` | `workflow:validate` | Non-empty `appId`, optional ISO `asOf` (`YYYY-MM-DD`) |
+| `executeWorkflowScheme(appId, asOf?)` | `workflow:execute` | Non-empty `appId`, optional ISO `asOf` (`YYYY-MM-DD`); caches validated `RedactedAuditResult` for `report:export` |
 | `replaceWorkflowDocument(options)` | `workflow:replace-document` | `appId` (`^app-[a-f0-9]{12}$`), `documentId` (`doc-*`), **mutually exclusive** `targetDocId` or `slotId`, strict `boolean` `reaudit`; staged with `finally` cleanup |
 | `getWorkflowSession(appId)` | `workflow:get-session` | Non-empty `appId` |
 | `selectDocuments()` | `documents:select` | OS file dialog (`pdf`, `png`, `jpg`, `jpeg`), size/signature validated |
 | `getDocumentBinary(documentId)` | `documents:get-binary` | Opaque `documentId`, traversal rejected |
 | `createPacket(options)` | `packet:create` | Non-empty `doc-*` IDs, optional `schemeId`, `asOf` (`YYYY-MM-DD`) |
-| `startAudit(packetId)` / `cancelAudit` / `getAuditStatus` | `audit:start` / `audit:cancel` / `audit:get-status` | `pkt-*` ID |
-| `exportReport(options)` | `report:export` | `format` strictly `"json" \| "markdown"`; `assertRedactedAuditResult()` required |
+| `startAudit(packetId)` / `cancelAudit` / `getAuditStatus` | `audit:start` / `audit:cancel` / `audit:get-status` | `pkt-*` or `app-*` ID |
+| `exportReport(options)` | `report:export` | `pkt-*` or `app-*` ID; `format` strictly `"json" \| "markdown"`; `assertRedactedAuditResult()` required |
 | `getDiagnosticReport()` | `diagnostics:get-report` | Zero-PII runtime metadata |
 | `clearSession()` | `session:clear` | Cancels in-flight jobs & purges workspaces |
 

@@ -23,7 +23,7 @@
 - **Session Boundary Validation:** `SidecarManager.validateWorkflowSession()` validates all session-returning workflow RPCs (`workflow_start`, `workflow_select_scheme`, `workflow_add_documents`, `workflow_validate`, `workflow_execute`, `workflow_replace_document`, `workflow_get_session`) and enforces `assertRedactedAuditResult()` whenever `audit_result` is non-null.
 - **Redacted Audit DTO (`RedactedAuditResult`):**
   - Required top-level fields: `packet_id`, `scheme_name`, `readiness_score`, `overall_status: Readiness`, `readiness: Readiness` (`=== overall_status`), `findings: RedactedFinding[]`, `summary_counts: Record<CanonicalFindingStatus, number>` (exact 6 canonical keys).
-  - Conditional fields: `execution_time_ms`, `timestamp`, `as_of`, `demo_snapshot_disclaimer`, `slot_statuses`.
+  - Conditional fields: `execution_time_ms`, `timestamp`, `as_of`, `demo_snapshot_disclaimer`, `slot_statuses` (with `assigned_document` and `duplicate_documents` masked as `"[REDACTED DOCUMENT]"` and `reason` PII-redacted by `redact_audit_result_dict()`).
   - Sidecar `audit_packet` returns `{ audit: RedactedAuditResult, documents: ExtractedDocumentSummary[] }` separately; `documents` is never embedded inside `RedactedAuditResult`.
 - **Audit Job Status (`AuditJobStatus`):** `"idle" | "staged" | "running" | "completed" | "failed" | "cancelled"`.
 - **Audit Progress (`AuditProgress`):**
