@@ -21,6 +21,7 @@ Implements Task T1.4:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -175,6 +176,13 @@ _CANONICAL_EVIDENCE_STEMS = frozenset({
 _CANONICAL_EVIDENCE_EXTS = frozenset({".pdf", ".png", ".jpg", ".jpeg"})
 
 
+def _opaque_doc_ref(raw_name: str) -> str:
+    """Stable opaque per-document reference token that never exposes sensitive filenames."""
+    base = os.path.basename(raw_name)
+    digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:12]
+    return f"doc-ref-{digest}"
+
+
 def _redact_evidence_filename(raw_name: str) -> str:
     """Preserve exact canonical slot filenames while redacting arbitrary applicant filenames."""
     base = os.path.basename(raw_name)
@@ -200,6 +208,7 @@ def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
             if "raw_snippet" in ev and ev["raw_snippet"]:
                 ev["raw_snippet"] = "[REDACTED EVIDENCE SNIPPET]"
             if "file_name" in ev and ev["file_name"]:
+                ev["document_ref"] = _opaque_doc_ref(ev["file_name"])
                 ev["file_name"] = _redact_evidence_filename(ev["file_name"])
 
     for slot in redacted.get("slot_statuses", []):

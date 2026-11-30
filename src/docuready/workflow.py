@@ -485,19 +485,21 @@ class ApplicantWorkflowManager:
     def _run_pipeline(
         self,
         rec: _SessionRecord,
+        as_of_override: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> tuple[Any, Dict[Any, Any]]:
         pack_dir = resolve_scheme_pack_dir(rec.state.scheme_id, packs_root=rec.packs_root)
         allow_draft = rec.state.scheme_id == "generic.demo"
+        effective_as_of = as_of_override or rec.state.as_of
         pipeline = AuditPipeline(
-            as_of=date.fromisoformat(rec.state.as_of),
+            as_of=date.fromisoformat(effective_as_of),
             pack_dir=pack_dir,
             allow_draft=allow_draft,
         )
         return pipeline.load_and_audit_packet(
             str(rec.workspace_dir),
             packet_id=rec.state.app_id,
-            as_of=date.fromisoformat(rec.state.as_of),
+            as_of=date.fromisoformat(effective_as_of),
             cancel_check=cancel_check,
         )
 
@@ -508,26 +510,48 @@ class ApplicantWorkflowManager:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
         rec = self._require_session(app_id)
+        prev_as_of = rec.state.as_of
+        prev_stage = rec.state.stage
+        prev_last_error = rec.state.last_error
+        prev_audit_result = rec.state.audit_result
+        prev_slot_statuses = list(rec.state.slot_statuses)
+        prev_audit_stale = rec.state.audit_stale
+
         if as_of is not None:
             date.fromisoformat(as_of)
-            rec.state.as_of = as_of
+        effective_as_of = as_of if as_of is not None else prev_as_of
+
         if not rec.state.staged_documents:
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = "No documents staged for validation."
             raise ValueError(rec.state.last_error)
 
-        prev_stage = rec.state.stage
         try:
-            audit_res, _ = self._run_pipeline(rec, cancel_check=cancel_check)
+            audit_res, _ = self._run_pipeline(
+                rec, as_of_override=effective_as_of, cancel_check=cancel_check
+            )
         except AuditCancelledError:
+            rec.state.as_of = prev_as_of
             rec.state.stage = prev_stage
-            rec.state.last_error = None
+            rec.state.last_error = prev_last_error
+            rec.state.audit_result = prev_audit_result
+            rec.state.slot_statuses = prev_slot_statuses
+            rec.state.audit_stale = prev_audit_stale
             raise
         except Exception as exc:
+            rec.state.as_of = prev_as_of
+            if effective_as_of != prev_as_of:
+                rec.state.audit_result = None
+                rec.state.slot_statuses = []
+                rec.state.audit_stale = True
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = str(exc)
             raise
 
+        rec.state.as_of = effective_as_of
+        if effective_as_of != prev_as_of and rec.state.audit_result is not None:
+            rec.state.audit_result = None
+            rec.state.audit_stale = True
         rec.state.slot_statuses = list(audit_res.slot_statuses)
         has_slot_mismatch = _sync_slot_bindings_from_audit(rec, audit_res)
         needs_review = has_slot_mismatch or any(
@@ -544,29 +568,45 @@ class ApplicantWorkflowManager:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
         rec = self._require_session(app_id)
+        prev_as_of = rec.state.as_of
+        prev_stage = rec.state.stage
+        prev_last_error = rec.state.last_error
+        prev_audit_result = rec.state.audit_result
+        prev_slot_statuses = list(rec.state.slot_statuses)
+        prev_audit_stale = rec.state.audit_stale
+
         if as_of is not None:
             date.fromisoformat(as_of)
-            rec.state.as_of = as_of
+        effective_as_of = as_of if as_of is not None else prev_as_of
+
         if not rec.state.staged_documents:
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = "No documents staged for scheme execution."
             raise ValueError(rec.state.last_error)
 
-        prev_stage = rec.state.stage
         rec.state.stage = WorkflowStage.EXECUTING_SCHEME
         try:
-            audit_res, _ = self._run_pipeline(rec, cancel_check=cancel_check)
+            audit_res, _ = self._run_pipeline(
+                rec, as_of_override=effective_as_of, cancel_check=cancel_check
+            )
         except AuditCancelledError:
+            rec.state.as_of = prev_as_of
             rec.state.stage = prev_stage
-            rec.state.last_error = None
+            rec.state.last_error = prev_last_error
+            rec.state.audit_result = prev_audit_result
+            rec.state.slot_statuses = prev_slot_statuses
+            rec.state.audit_stale = prev_audit_stale
             raise
         except Exception as exc:
+            rec.state.as_of = prev_as_of
             rec.state.audit_result = None
             rec.state.slot_statuses = []
             rec.state.audit_stale = True
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = str(exc)
             raise
+
+        rec.state.as_of = effective_as_of
 
         public_dict = redact_audit_result_dict(audit_res.to_public_dict(canonical=True))
         rec.state.audit_result = public_dict
@@ -593,6 +633,7 @@ class ApplicantWorkflowManager:
         slot_id: Optional[str] = None,
         reaudit: bool = True,
         allowed_source_root: Optional[Path] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
         """Replace an active document with a new version, preserve history, and optionally re-audit."""
         rec = self._require_session(app_id)
@@ -758,7 +799,18 @@ class ApplicantWorkflowManager:
 
         rec.state.stage = WorkflowStage.EXECUTING_SCHEME
         try:
-            audit_res, _ = self._run_pipeline(rec)
+            audit_res, _ = (
+                self._run_pipeline(rec, cancel_check=cancel_check)
+                if cancel_check is not None
+                else self._run_pipeline(rec)
+            )
+        except AuditCancelledError:
+            rec.state.audit_result = None
+            rec.state.slot_statuses = []
+            rec.state.audit_stale = True
+            rec.state.stage = WorkflowStage.READY_FOR_VALIDATION
+            rec.state.last_error = None
+            raise
         except Exception as exc:
             rec.state.audit_result = None
             rec.state.slot_statuses = []

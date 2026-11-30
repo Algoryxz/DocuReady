@@ -189,7 +189,7 @@ def compare_names(n1: str, n2: str) -> Dict[str, Any]:
         return {
             "grade": MatchGrade.AMBIGUOUS,
             "match_grade": MatchGrade.AMBIGUOUS,
-            "status": "FAIL",
+            "status": "REVIEW",
             "type": "CROSS_SCRIPT_TRANSLITERATION_REVIEW",
             "similarity": 0.0,
             "notes": f"Names use different scripts ({'+'.join(sorted(scripts1))} vs {'+'.join(sorted(scripts2))}); requires human review"

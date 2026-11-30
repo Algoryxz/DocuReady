@@ -105,7 +105,7 @@ def test_indic_and_mixed_script_name_normalization():
     assert res_or_single["grade"] == MatchGrade.AMBIGUOUS
 
     res_cross_hi = compare_names("रमेश नायक", "Ramesh Nayak")
-    assert res_cross_hi["status"] == "FAIL"
+    assert res_cross_hi["status"] == "REVIEW"
     assert res_cross_hi["grade"] == MatchGrade.AMBIGUOUS
     assert res_cross_hi["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
 
@@ -293,13 +293,13 @@ def test_indic_dates_amounts_identifiers_and_verhoeff():
 
 
 def test_cross_script_name_matching_boundary():
-    """Verify cross-script names yield AMBIGUOUS, legacy status='FAIL', and V2 Status.REVIEW."""
+    """Verify cross-script names yield AMBIGUOUS, status='REVIEW', and V2 Status.REVIEW."""
     from docuready.domain.enums import EvidenceState, MaxSeverity, Raw, Status
     from docuready.outcome.resolver import resolve_outcome
 
     res_ori = compare_names("Pravasini Sahoo", "ପ୍ରଭାସିନୀ ସାହୁ")
     assert res_ori["grade"] == MatchGrade.AMBIGUOUS
-    assert res_ori["status"] == "FAIL"
+    assert res_ori["status"] == "REVIEW"
     assert res_ori["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
     resolved_ori = resolve_outcome(
         raw=Raw.INDETERMINATE,
@@ -311,7 +311,7 @@ def test_cross_script_name_matching_boundary():
 
     res_hin = compare_names("Pravasini Sahoo", "प्रभासिनी साहू")
     assert res_hin["grade"] == MatchGrade.AMBIGUOUS
-    assert res_hin["status"] == "FAIL"
+    assert res_hin["status"] == "REVIEW"
     assert res_hin["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
     resolved_hin = resolve_outcome(
         raw=Raw.INDETERMINATE,

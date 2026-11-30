@@ -85,6 +85,7 @@ class AuditPipeline:
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
         self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
+        self._latest_duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None
 
         if use_legacy_validator or scheme_config is not None:
             if not use_legacy_validator and scheme_config is not None:
@@ -176,6 +177,7 @@ class AuditPipeline:
         generation_ts = datetime.now().isoformat()
         duplicate_slots = {k: v for k, v in slot_files.items() if len(v) > 1}
         self._last_duplicate_slots[pid] = duplicate_slots
+        self._latest_duplicate_slots = duplicate_slots
         if self.execution_mode == "pack" and self.engine is not None:
             audit_result = self.engine.validate_packet(
                 pid,
@@ -188,6 +190,10 @@ class AuditPipeline:
             audit_result = self.validator.validate_packet(
                 pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
             )
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
         logger.info(
@@ -208,6 +214,7 @@ class AuditPipeline:
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
         duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple_Audit:
         """
         Replaces a specific document in current_docs with replacement_file_path and reruns the audit.
@@ -216,6 +223,8 @@ class AuditPipeline:
             raise ValueError(
                 f"Conflicting as_of ({as_of}) and audit_date ({audit_date}) provided"
             )
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
         effective_as_of = as_of or audit_date or self.as_of
         t0 = time.perf_counter()
         new_docs = dict(current_docs)
@@ -225,9 +234,17 @@ class AuditPipeline:
         )
         new_docs[doc_type] = new_doc
 
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
         effective_duplicates = duplicate_slots
         if effective_duplicates is None:
-            effective_duplicates = self._last_duplicate_slots.get(packet_id)
+            effective_duplicates = self._last_duplicate_slots.get(
+                packet_id, self._latest_duplicate_slots
+            )
+        if effective_duplicates is not None:
+            self._last_duplicate_slots[packet_id] = effective_duplicates
+            self._latest_duplicate_slots = effective_duplicates
 
         generation_ts = datetime.now().isoformat()
         if self.execution_mode == "pack" and self.engine is not None:
@@ -242,6 +259,10 @@ class AuditPipeline:
             audit_result = self.validator.validate_packet(
                 packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
             )
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
 

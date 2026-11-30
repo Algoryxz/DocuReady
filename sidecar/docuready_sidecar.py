@@ -46,13 +46,82 @@ if hasattr(sys.stdin, "reconfigure"):
 
 _WRITE_LOCK = threading.Lock()
 _ACTIVE_LOCK = threading.Lock()
-_ACTIVE_CANCEL_EVENT: Optional[threading.Event] = None
+_SHUTDOWN_EVENT = threading.Event()
+_OPERATIONS_BY_REQ_ID: dict[str, tuple[str, threading.Event]] = {}
+_OPS_BY_TARGET: dict[str, list[str]] = {}
+_CANCELLABLE_METHODS = frozenset({
+    "audit_packet",
+    "workflow_validate",
+    "workflow_execute",
+    "workflow_replace_document",
+})
 
 
-def _signal_active_cancel() -> None:
+def _extract_cancel_target(method: Any, params: dict[str, Any]) -> str:
+    if method == "audit_packet":
+        val = params.get("packet_id", "DESKTOP_PACKET")
+        return val.strip() if isinstance(val, str) and val.strip() else "DESKTOP_PACKET"
+    if method in ("workflow_validate", "workflow_execute"):
+        val = params.get("app_id", "")
+        return val.strip() if isinstance(val, str) else ""
+    if method == "workflow_replace_document":
+        if not bool(params.get("reaudit", True)):
+            return ""
+        val = params.get("app_id", "")
+        return val.strip() if isinstance(val, str) else ""
+    return ""
+
+
+def _register_operation(request_id: str, target_id: str) -> threading.Event:
     with _ACTIVE_LOCK:
-        if _ACTIVE_CANCEL_EVENT is not None:
-            _ACTIVE_CANCEL_EVENT.set()
+        if request_id in _OPERATIONS_BY_REQ_ID:
+            raise ValueError("Duplicate active request id.")
+        ev = threading.Event()
+        _OPERATIONS_BY_REQ_ID[request_id] = (target_id, ev)
+        _OPS_BY_TARGET.setdefault(target_id, []).append(request_id)
+        return ev
+
+
+def _unregister_operation(request_id: str) -> None:
+    with _ACTIVE_LOCK:
+        entry = _OPERATIONS_BY_REQ_ID.pop(request_id, None)
+        if entry is not None:
+            target_id, _ = entry
+            req_list = _OPS_BY_TARGET.get(target_id)
+            if req_list is not None:
+                try:
+                    req_list.remove(request_id)
+                except ValueError:
+                    pass
+                if not req_list:
+                    _OPS_BY_TARGET.pop(target_id, None)
+
+
+def _signal_target_cancel(target_id: Any, target_req_id: Any = None) -> bool:
+    if not isinstance(target_id, str) or not target_id.strip():
+        return False
+    clean_target = target_id.strip()
+    with _ACTIVE_LOCK:
+        if isinstance(target_req_id, str) and target_req_id.strip():
+            entry = _OPERATIONS_BY_REQ_ID.get(target_req_id.strip())
+            if entry is not None and entry[0] == clean_target:
+                entry[1].set()
+                return True
+            return False
+        req_ids = list(_OPS_BY_TARGET.get(clean_target, ()))
+        matched = False
+        for rid in req_ids:
+            entry = _OPERATIONS_BY_REQ_ID.get(rid)
+            if entry is not None:
+                entry[1].set()
+                matched = True
+        return matched
+
+
+def _signal_all_active_cancel() -> None:
+    with _ACTIVE_LOCK:
+        for _, ev in _OPERATIONS_BY_REQ_ID.values():
+            ev.set()
 
 
 def _write_frame(payload: dict[str, Any]) -> None:
@@ -190,20 +259,49 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
         }
 
     if method == "cancel_audit":
-        _signal_active_cancel()
+        target_id = params.get("target_id")
+        target_req_id = params.get("request_id")
+        if not isinstance(target_id, str) or not target_id.strip():
+            return {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": "INVALID_REQUEST",
+                    "message": "A cancellation target_id is required.",
+                },
+            }
+        if not _signal_target_cancel(target_id, target_req_id):
+            return {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": "NO_ACTIVE_AUDIT",
+                    "message": "No matching active or queued audit found.",
+                },
+            }
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,
             "ok": True,
             "result": {
                 "status": "cancelled",
-                "target_id": params.get("target_id"),
+                "cancelled": True,
+                "target_id": target_id.strip(),
             },
         }
 
     if method == "shutdown":
         if "_WORKFLOW_MANAGER" in globals() and _WORKFLOW_MANAGER is not None:
-            _WORKFLOW_MANAGER.cleanup_owned_workspace()
+            try:
+                _WORKFLOW_MANAGER.cleanup_owned_workspace()
+            except Exception as exc:
+                print(
+                    f"sidecar workspace cleanup failed ({type(exc).__name__}): {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,
@@ -426,6 +524,7 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
             target_doc_id=params.get("target_doc_id"),
             slot_id=params.get("slot_id"),
             reaudit=bool(params.get("reaudit", True)),
+            cancel_check=cancel_check,
         )
         return {
             "protocol": PROTOCOL_VERSION,
@@ -446,18 +545,24 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
     raise ValueError("Unsupported sidecar method.")
 
 
-def _dispatch_request(request: dict[str, Any]) -> bool:
+def _dispatch_request(
+    request: dict[str, Any],
+    cancel_event: Optional[threading.Event] = None,
+) -> bool:
     """Execute one validated protocol request on the worker thread. Returns True on shutdown."""
-    global _ACTIVE_CANCEL_EVENT
     method = request.get("method")
     request_id = request.get("id") if isinstance(request, dict) else None
-    cancel_event = threading.Event() if method in ("audit_packet", "workflow_validate", "workflow_execute") else None
-
-    if cancel_event is not None:
-        with _ACTIVE_LOCK:
-            _ACTIVE_CANCEL_EVENT = cancel_event
 
     try:
+        if cancel_event is not None and cancel_event.is_set():
+            from docuready.pipeline import AuditCancelledError
+
+            raise AuditCancelledError("Audit was cancelled by user.")
+        if _SHUTDOWN_EVENT.is_set() and method != "shutdown":
+            from docuready.pipeline import AuditCancelledError
+
+            raise AuditCancelledError("Audit was cancelled by shutdown.")
+
         response = _handle(
             request,
             cancel_check=cancel_event.is_set if cancel_event is not None else None,
@@ -514,15 +619,28 @@ def _dispatch_request(request: dict[str, Any]) -> bool:
             }
         )
     finally:
-        if cancel_event is not None:
-            with _ACTIVE_LOCK:
-                if _ACTIVE_CANCEL_EVENT is cancel_event:
-                    _ACTIVE_CANCEL_EVENT = None
+        if isinstance(request_id, str) and request_id:
+            _unregister_operation(request_id)
     return False
 
 
+def _validate_envelope_for_reader(request: Any) -> Optional[str]:
+    """Return error code if frame envelope is invalid, else None."""
+    if not isinstance(request, dict):
+        return "INVALID_REQUEST"
+    req_id = request.get("id")
+    if not isinstance(req_id, str) or not req_id or len(req_id) > 128:
+        return "INVALID_REQUEST"
+    if request.get("protocol") != PROTOCOL_VERSION:
+        return "INVALID_PROTOCOL_VERSION"
+    if not isinstance(request.get("params", {}), dict):
+        return "INVALID_REQUEST"
+    return None
+
+
 def main() -> int:
-    work_queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
+    _SHUTDOWN_EVENT.clear()
+    work_queue: queue.Queue[Optional[tuple[dict[str, Any], Optional[threading.Event]]]] = queue.Queue()
 
     def _reader_loop() -> None:
         try:
@@ -581,14 +699,16 @@ def main() -> int:
                     )
                     continue
 
-                if not isinstance(request, dict):
+                err_code = _validate_envelope_for_reader(request)
+                if err_code is not None:
+                    req_id = request.get("id") if isinstance(request, dict) else None
                     _write_frame(
                         {
                             "protocol": PROTOCOL_VERSION,
-                            "id": None,
+                            "id": req_id if isinstance(req_id, str) else None,
                             "ok": False,
                             "error": {
-                                "code": "INVALID_REQUEST",
+                                "code": err_code,
                                 "message": "The requested operation could not be completed.",
                             },
                         }
@@ -596,16 +716,54 @@ def main() -> int:
                     continue
 
                 method = request.get("method")
+                request_id = request["id"]
+                params = request.get("params", {})
+
                 if method == "cancel_audit":
                     _dispatch_request(request)
                     continue
 
                 if method == "shutdown":
-                    _signal_active_cancel()
-                    work_queue.put(request)
+                    _SHUTDOWN_EVENT.set()
+                    _signal_all_active_cancel()
+                    work_queue.put((request, None))
                     return
 
-                work_queue.put(request)
+                if _SHUTDOWN_EVENT.is_set():
+                    _write_frame(
+                        {
+                            "protocol": PROTOCOL_VERSION,
+                            "id": request_id,
+                            "ok": False,
+                            "error": {
+                                "code": "AUDIT_CANCELLED",
+                                "message": "Sidecar is shutting down.",
+                            },
+                        }
+                    )
+                    continue
+
+                cancel_event: Optional[threading.Event] = None
+                if method in _CANCELLABLE_METHODS:
+                    target_id = _extract_cancel_target(method, params)
+                    if target_id:
+                        try:
+                            cancel_event = _register_operation(request_id, target_id)
+                        except ValueError:
+                            _write_frame(
+                                {
+                                    "protocol": PROTOCOL_VERSION,
+                                    "id": request_id,
+                                    "ok": False,
+                                    "error": {
+                                        "code": "INVALID_REQUEST",
+                                        "message": "The requested operation could not be completed.",
+                                    },
+                                }
+                            )
+                            continue
+
+                work_queue.put((request, cancel_event))
         finally:
             work_queue.put(None)
 
@@ -624,13 +782,21 @@ def main() -> int:
             try:
                 if item is None:
                     break
-                if _dispatch_request(item):
+                req, cancel_ev = item
+                if _dispatch_request(req, cancel_event=cancel_ev):
                     return 0
             finally:
                 work_queue.task_done()
     finally:
         if "_WORKFLOW_MANAGER" in globals() and _WORKFLOW_MANAGER is not None:
-            _WORKFLOW_MANAGER.cleanup_owned_workspace()
+            try:
+                _WORKFLOW_MANAGER.cleanup_owned_workspace()
+            except Exception as exc:
+                print(
+                    f"sidecar workspace cleanup failed ({type(exc).__name__}): {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
     return 0
 
 
