@@ -83,3 +83,31 @@ All completed and compatible DocuReady engineering work from NIRMAN 6.0 has been
 | 17 | Duplicate collision check & `.staging/` cleanup in `add_documents()` | Yes | Checked `active_lower_names` / `dest.exists()` before copying and wrapped `.staging/` cleanup in `finally` | `test_pr105_coderabbit_remediation.py` | `pytest` (10/10) |
 | 18 | `handleInspectEvidence` / `handleSelectFinding` kept stale `targetPage` when `pageNumber` was `null` | Yes | Reset `setTargetPage(1)` when `pageNumber` is null/absent in `apps/desktop/src/renderer/main.tsx` | Typecheck + Vite build | `npm run lint:types`, `vite build` |
 | 19 | Silent `return;` on missing synthetic fixtures in `a8_e2e_acceptance.test.ts` | Yes | Replaced silent skip with explicit `assert.ok(existsSync.existsSync(...))` | `apps/desktop/tests/a8_e2e_acceptance.test.ts` | `npm test` (49/49) |
+
+---
+
+## 5. Final Review Inventory (21 Active Threads on `d813357`)
+
+| # | Thread ID | File & Line | Finding | Disposition | Regression Test |
+|---|---|---|---|---|---|
+| 1 | `PRRT_kwDOVtR1gc69dKBh` | `apps/desktop/src/main/ipc.ts:121` | Stale export cache on failed `workflow:replace-document` / `workflow:execute` / date-changing `workflow:validate` | Fixed (delete `auditResults` before dispatch) | `a7_report_export_dto.test.ts` |
+| 2 | `PRRT_kwDOVtR1gc69dKBt` | `apps/desktop/src/main/ipc.ts:380` | `audit:cancel` killed persistent sidecar | Already fixed in `d813357`; hardened in this pass | `workflow_lifecycle.test.ts` |
+| 3 | `PRRT_kwDOVtR1gc69dKB3` | `apps/desktop/src/renderer/main.tsx:477` | `Refresh Session` could leave `currentPacket` owning workflow export | Fixed (`auditSourceId` + clearing `currentPacket`) | `npm run lint:types` + `vite build` |
+| 4 | `PRRT_kwDOVtR1gc69dKCC` | `sidecar/docuready_sidecar.py:206` | `cleanup_owned_workspace()` `PermissionError` broke `shutdown` | Fixed (`try/except` logging to `stderr`) | `test_sidecar_shutdown_survives_cleanup_permission_error` |
+| 5 | `PRRT_kwDOVtR1gc69dKC0` | `src/docuready/_bundled_packs/generic.demo/pack.yaml:283` | `RULE-MRK-01` cited `"Clause 5.2"` vs `SRC-MRK-01` `"Section 4.2"` | Fixed in both `packs/` and `_bundled_packs/` | `test_generic_demo_pack_and_bundled_pack_are_identical_and_mrk01_consistent` |
+| 6 | `PRRT_kwDOVtR1gc69dKDA` | `src/docuready/ingest/extractor.py:958` | Table borders `\| नाम: ... \|` & empty-label fallback | Fixed regex (`(?:\|\s*)?...([^\n,;\|]*)`) | `test_indic_table_and_empty_label_extraction` |
+| 7 | `PRRT_kwDOVtR1gc69dKDN` | `src/docuready/normalize/normalizer.py:192` | Cross-script comparison emitted `status: "FAIL"` | Fixed (`status: "REVIEW"`) + updated `test_normalizer.py` | `test_cross_script_returns_review_not_fail` |
+| 8 | `PRRT_kwDOVtR1gc69dKDZ` | `src/docuready/pipeline.py:42` | Drift risk between `packs/generic.demo` and `_bundled_packs/generic.demo` | Added byte-for-byte sync test | `test_generic_demo_pack_and_bundled_pack_are_identical_and_mrk01_consistent` |
+| 9 | `PRRT_kwDOVtR1gc69dKDf` | `src/docuready/pipeline.py:178` | `replace_document_and_reaudit` lost `duplicate_slots` on new `packet_id` | Fixed (`_latest_duplicate_slots` fallback) | `test_replace_document_and_reaudit_preserves_duplicate_slots_across_new_packet_id` |
+| 10 | `PRRT_kwDOVtR1gc69dKDq` | `src/docuready/report/redact.py:203` | Generic `[REDACTED DOCUMENT]` broke multi-doc linking | Added opaque `document_ref` / `docRef` + `findMatchingDocumentForEvidence` | `test_redacted_evidence_emits_distinct_opaque_document_refs`, `evidence.test.ts` |
+| 11 | `PRRT_kwDOVtR1gc69dKD2` | `src/docuready/workflow.py:513` | `validate_documents` with new `as_of` left prior `audit_result` valid | Fixed (invalidate `audit_result` & set `audit_stale=True`) | `test_workflow_cancellation_preserves_date_error_and_replacement_reaudit` |
+| 12 | `PRRT_kwDOVtR1gc69fMzt` | `apps/desktop/src/main/sidecar.ts:639` | `rejectAllPending()` aborted unrelated concurrent requests | Fixed (`activeAuditRequests` + `rejectPendingRequest`) | `workflow_lifecycle.test.ts` (`A1 + A6`) |
+| 13 | `PRRT_kwDOVtR1gc69fMzy` | `apps/desktop/tests/workflow_lifecycle.test.ts:390` | Test didn't assert `stage === READY_FOR_VALIDATION` & `audit_result === null` | Fixed assertions in `workflow_lifecycle.test.ts` | `workflow_lifecycle.test.ts` |
+| 14 | `PRRT_kwDOVtR1gc69fMz2` | `apps/desktop/tests/workflow_lifecycle.test.ts:420` | `os.tmpdir()` diff could see concurrent test dirs | Scoped & documented in `workflow_lifecycle.test.ts` | `workflow_lifecycle.test.ts` |
+| 15 | `PRRT_kwDOVtR1gc69fMz8` | `sidecar/docuready_sidecar.py:193` | `cancel_audit` didn't verify `target_id` | Fixed (`_signal_target_cancel` + `NO_ACTIVE_AUDIT`) | `test_sidecar_cancel_target_binding_and_edge_cases` |
+| 16 | `PRRT_kwDOVtR1gc69fMz_` | `sidecar/docuready_sidecar.py:458` | Queued audit lacked registered `cancel_event` before worker start | Fixed (`_register_operation` before `work_queue.put`) | `test_sidecar_queued_cancellation_and_shutdown_matrix` |
+| 17 | `PRRT_kwDOVtR1gc69fM0F` | `sidecar/docuready_sidecar.py:606` | Invalid `shutdown` frame stopped reader before validation | Fixed (`_validate_envelope_for_reader` before shutdown) | `test_sidecar_queued_cancellation_and_shutdown_matrix` |
+| 18 | `PRRT_kwDOVtR1gc69fM0L` | `sidecar/docuready_sidecar.py:605` | `shutdown` only signalled active audit, not queued ones | Fixed (`_SHUTDOWN_EVENT` + `_signal_all_active_cancel`) | `test_sidecar_queued_cancellation_and_shutdown_matrix` |
+| 19 | `PRRT_kwDOVtR1gc69fM0S` | `src/docuready/pipeline.py:172` | Cancellation during `validate_packet()` still returned result | Fixed post-validation `cancel_check` in `pipeline.py` | `test_pipeline_cancellation_after_final_validation_commits_nothing` |
+| 20 | `PRRT_kwDOVtR1gc69fM0f` | `src/docuready/workflow.py:525` | Cancelled audit overwrote `rec.state.as_of` | Fixed attempt-local `effective_as_of` | `test_workflow_cancellation_preserves_date_error_and_replacement_reaudit` |
+| 21 | `PRRT_kwDOVtR1gc69fM0n` | `src/docuready/workflow.py:524` | Cancelled retry cleared `last_error` | Fixed (`rec.state.last_error = prev_last_error`) | `test_workflow_cancellation_preserves_date_error_and_replacement_reaudit` |

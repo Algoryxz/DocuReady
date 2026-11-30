@@ -12,8 +12,8 @@ Transport: UTF-8 JSON Lines over `stdin`/`stdout` (`MAX_REQUEST_BYTES = 1_048_57
 | Method | Request `params` | Success `result` | Timeout (SidecarManager) |
 |---|---|---|---|
 | `health` | `{}` | `{ sidecar, protocol, engine_version, python, pdf_backend, ocr_available, ocr_languages, ocr_source, is_bundled, ocr_error, tesseract_version, tesseract_path }` | 5,000 ms |
-| `cancel_audit` | `{ target_id?: string }` | `{ status: "cancelled", target_id?: string }` (signals cooperative cancellation without terminating the persistent sidecar or losing `app-*` sessions) | 3,000 ms |
-| `shutdown` | `{}` | `{ status: "shutting_down" }` | 2,000 ms |
+| `cancel_audit` | `{ target_id: string, request_id?: string }` | `{ status: "cancelled", cancelled: true, target_id: string }` (target-bound cooperative cancellation; returns `NO_ACTIVE_AUDIT` if no matching active/queued operation exists; preserves persistent sidecar and `app-*` sessions) | 3,000 ms |
+| `shutdown` | `{}` | `{ status: "shutting_down" }` (validates envelope before stopping reader, cancels queued/active operations, and logs any `cleanup_owned_workspace()` errors to `stderr` without failing the response) | 2,000 ms |
 | `list_schemes` | `{}` | `{ schemes: SchemeMetadata[] }` | 15,000 ms |
 | `get_scheme` | `{ scheme_id: string }` | `{ scheme: SchemeMetadata }` | 15,000 ms |
 | `workflow_start` | `{ scheme_id: string, as_of?: string }` | `{ session: ApplicantSessionState }` | 15,000 ms |
