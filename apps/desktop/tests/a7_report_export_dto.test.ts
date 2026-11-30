@@ -564,6 +564,51 @@ test("Workflow IPC: app-* supports asOf propagation, audit:cancel, and report:ex
     const parsed = JSON.parse(await fs.readFile(jsonOut, "utf-8"));
     assert.strictEqual(isRedactedAuditResult(parsed), true);
 
+    // B1: failed replacement re-audit invalidates cached report before export
+    const repPdf = path.join(tmpWs, "rep.pdf");
+    await fs.writeFile(repPdf, Buffer.from("%PDF-1.4\n%rep\n%%EOF\n"));
+    const repDoc = await workspace.registerDocument(repPdf);
+    assert.ok(repDoc);
+    const replaceHandler = ipcHandlers.get("workflow:replace-document")!;
+    const validateHandler = ipcHandlers.get("workflow:validate")!;
+    (stubSidecar as Record<string, unknown>).replaceWorkflowDocument = async () => {
+      throw new Error("Simulated re-audit failure");
+    };
+    await assert.rejects(
+      () =>
+        replaceHandler(validEvent, {
+          appId,
+          documentId: repDoc.id,
+          slotId: "income_certificate",
+          reaudit: true,
+        }),
+      /Simulated re-audit failure/
+    );
+    await assert.rejects(
+      () => exportHandler(validEvent, { packetId: appId, format: "json" }),
+      /No completed audit result available to export/
+    );
+
+    // B1: date-changing workflow:validate also invalidates cached report
+    await execHandler(validEvent, { appId, asOf: "2026-11-13" });
+    (stubSidecar as Record<string, unknown>).validateWorkflowDocuments = async () => ({
+      app_id: appId,
+      scheme_id: "generic.demo",
+      state: "VALIDATED",
+      staged_documents: [],
+      slot_statuses: [],
+      audit_result: null,
+      audit_stale: true,
+      replacement_history: [],
+      created_at: "2026-11-30T00:00:00Z",
+      updated_at: "2026-11-30T00:00:00Z",
+    });
+    await validateHandler(validEvent, { appId, asOf: "2026-11-14" });
+    await assert.rejects(
+      () => exportHandler(validEvent, { packetId: appId, format: "json" }),
+      /No completed audit result available to export/
+    );
+
     const cancelOk = await cancelHandler(validEvent, appId);
     assert.strictEqual(cancelOk, true);
     assert.strictEqual(cancelledId, appId);

@@ -75,6 +75,7 @@ export class SidecarManager extends EventEmitter {
       timeoutTimer: NodeJS.Timeout;
     }
   > = new Map();
+  private activeAuditRequests: Map<string, { reqId: string; jobId: string }> = new Map();
   private sidecarScriptPath: string;
   private sidecarBinaryPath: string | null = null;
   private workspaceRoot: string;
@@ -332,6 +333,7 @@ export class SidecarManager extends EventEmitter {
         const pending = this.pendingRequests.get(reqId)!;
         clearTimeout(pending.timeoutTimer);
         this.pendingRequests.delete(reqId);
+        this.clearActiveAuditByReqId(reqId);
         pending.resolve(data as SidecarResponse);
         return;
       }
@@ -340,10 +342,32 @@ export class SidecarManager extends EventEmitter {
     }
   }
 
+  private clearActiveAuditByReqId(reqId: string): void {
+    for (const [targetId, info] of this.activeAuditRequests.entries()) {
+      if (info.reqId === reqId) {
+        this.activeAuditRequests.delete(targetId);
+        break;
+      }
+    }
+  }
+
+  private rejectPendingRequest(reqId: string, error: Error): boolean {
+    const pending = this.pendingRequests.get(reqId);
+    if (!pending) {
+      return false;
+    }
+    clearTimeout(pending.timeoutTimer);
+    this.pendingRequests.delete(reqId);
+    this.clearActiveAuditByReqId(reqId);
+    pending.reject(error);
+    return true;
+  }
+
   public async sendRequest(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs: number = 60000
+    timeoutMs: number = 60000,
+    options?: { cancelTargetId?: string; jobId?: string }
   ): Promise<SidecarResponse> {
     if (!this.child || this.child.killed) {
       await this.start();
@@ -364,16 +388,24 @@ export class SidecarManager extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timeoutTimer = setTimeout(() => {
         this.pendingRequests.delete(id);
+        this.clearActiveAuditByReqId(id);
         reject(new Error(`Sidecar request '${method}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       this.pendingRequests.set(id, { resolve, reject, timeoutTimer });
+      if (options?.cancelTargetId) {
+        this.activeAuditRequests.set(options.cancelTargetId, {
+          reqId: id,
+          jobId: options.jobId || `job-${options.cancelTargetId}`
+        });
+      }
 
       try {
         this.child!.stdin!.write(JSON.stringify(payload) + "\n");
       } catch (err) {
         clearTimeout(timeoutTimer);
         this.pendingRequests.delete(id);
+        this.clearActiveAuditByReqId(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -492,7 +524,8 @@ export class SidecarManager extends EventEmitter {
     const response = await this.sendRequest(
       "workflow_validate",
       { app_id: appId, ...(asOf ? { as_of: asOf } : {}) },
-      60000
+      60000,
+      { cancelTargetId: appId }
     );
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to validate workflow documents.");
@@ -504,7 +537,8 @@ export class SidecarManager extends EventEmitter {
     const response = await this.sendRequest(
       "workflow_execute",
       { app_id: appId, ...(asOf ? { as_of: asOf } : {}) },
-      120000
+      120000,
+      { cancelTargetId: appId }
     );
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to execute scheme.");
@@ -517,10 +551,11 @@ export class SidecarManager extends EventEmitter {
     filePath: string,
     options: { targetDocId?: string; slotId?: string; reaudit?: boolean }
   ): Promise<unknown> {
+    const reaudit = options.reaudit ?? true;
     const payload: Record<string, unknown> = {
       app_id: appId,
       file_path: filePath,
-      reaudit: options.reaudit ?? true
+      reaudit
     };
     if (options.targetDocId !== undefined) {
       payload.target_doc_id = options.targetDocId;
@@ -531,7 +566,8 @@ export class SidecarManager extends EventEmitter {
     const response = await this.sendRequest(
       "workflow_replace_document",
       payload,
-      120000
+      120000,
+      reaudit ? { cancelTargetId: appId } : undefined
     );
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to replace workflow document.");
@@ -572,7 +608,8 @@ export class SidecarManager extends EventEmitter {
       const response = await this.sendRequest(
         "audit_packet",
         payload,
-        120000 // 2 min timeout for packet audit
+        120000, // 2 min timeout for packet audit
+        { cancelTargetId: packetId, jobId }
       );
 
       this.currentAuditJobId = null;
@@ -632,25 +669,51 @@ export class SidecarManager extends EventEmitter {
   }
 
   public async cancelAudit(packetId: string): Promise<AuditStatusResponse> {
-    const activeJobId = this.currentAuditJobId || `job-${packetId}`;
-    this.currentAuditJobId = null;
+    const active = this.activeAuditRequests.get(packetId);
+    const activeJobId = active?.jobId || this.currentAuditJobId || `job-${packetId}`;
+    if (this.currentAuditJobId === activeJobId) {
+      this.currentAuditJobId = null;
+    }
 
-    // Reject all in-flight audit requests
-    this.rejectAllPending(new Error("Audit was cancelled by user."));
+    // Reject ONLY the exact pending request for packetId so unrelated concurrent requests stay intact.
+    if (active) {
+      this.activeAuditRequests.delete(packetId);
+      this.rejectPendingRequest(active.reqId, new Error("Audit was cancelled by user."));
+    }
 
-    // Cooperatively cancel the active job without terminating the persistent sidecar
-    // so in-memory ApplicantWorkflowManager sessions and managed temp workspaces remain intact.
+    // Cooperatively cancel the matching active/queued Python operation without killing the persistent sidecar.
     let cooperativeOk = false;
+    let noMatchingOperation = false;
     if (this.child && !this.child.killed) {
       try {
-        const res = await this.sendRequest("cancel_audit", { target_id: packetId }, 3000);
-        cooperativeOk = Boolean(res?.ok);
+        const res = await this.sendRequest(
+          "cancel_audit",
+          { target_id: packetId, ...(active?.reqId ? { request_id: active.reqId } : {}) },
+          3000
+        );
+        if (res.ok && res.result?.cancelled) {
+          cooperativeOk = true;
+        } else if (!res.ok && res.error?.code === "NO_ACTIVE_AUDIT") {
+          noMatchingOperation = true;
+        }
       } catch {
         cooperativeOk = false;
       }
     }
 
-    if (!cooperativeOk && this.child) {
+    if (!active && noMatchingOperation) {
+      return {
+        jobId: activeJobId,
+        packetId,
+        status: "failed",
+        error: {
+          code: "NO_ACTIVE_AUDIT",
+          message: "No matching active or queued audit found."
+        }
+      };
+    }
+
+    if (!cooperativeOk && !noMatchingOperation && this.child) {
       try {
         await this.sendRequest("shutdown", {}, 1500).catch(() => {});
       } finally {

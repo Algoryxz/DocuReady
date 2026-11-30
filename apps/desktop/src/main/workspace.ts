@@ -111,6 +111,7 @@ export class WorkspaceManager {
 
     const id = `doc-${crypto.randomUUID()}`;
     const sanitizedName = path.basename(resolvedPath).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const docRef = `doc-ref-${crypto.createHash("sha256").update(sanitizedName, "utf-8").digest("hex").slice(0, 12)}`;
 
     const stored: StoredDocument = {
       id,
@@ -126,6 +127,7 @@ export class WorkspaceManager {
     return {
       id,
       name: sanitizedName,
+      docRef,
       size: sizeCheck.size,
       mimeType: sigCheck.mimeType,
       fileType: sigCheck.fileType

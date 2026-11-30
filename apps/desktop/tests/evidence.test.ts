@@ -2,6 +2,7 @@ import assert from "node:assert";
 import test from "node:test";
 import {
   filterFindings,
+  findMatchingDocumentForEvidence,
   normalizeFindingsAndEvidence
 } from "../src/shared/evidence.ts";
 import type {
@@ -277,4 +278,39 @@ test("filterFindings filters by status, search term, and sorts properly", () => 
   assert.strictEqual(sortedBySeverity[0].rule_id, "RULE-DOC-01");
   assert.strictEqual(sortedBySeverity[1].rule_id, "RULE-NAME-WARN");
   assert.strictEqual(sortedBySeverity[2].rule_id, "RULE-DOB-PASS");
+});
+
+test("findMatchingDocumentForEvidence links multiple non-canonical same-type docs via opaque documentRef", () => {
+  const docs: DocumentDescriptor[] = [
+    {
+      id: "doc-1",
+      name: "Priya_Income_2025.pdf",
+      docRef: "doc-ref-aaaa1111bbbb",
+      size: 100,
+      mimeType: "application/pdf",
+      fileType: "pdf"
+    },
+    {
+      id: "doc-2",
+      name: "Priya_Income_2026.pdf",
+      docRef: "doc-ref-cccc2222dddd",
+      size: 100,
+      mimeType: "application/pdf",
+      fileType: "pdf"
+    }
+  ];
+
+  const matchedSecond = findMatchingDocumentForEvidence(docs, {
+    documentRef: "doc-ref-cccc2222dddd",
+    fileName: "[REDACTED DOCUMENT]",
+    documentType: "INCOME_CERT"
+  });
+  assert.strictEqual(matchedSecond?.id, "doc-2");
+
+  // Without documentRef, "[REDACTED DOCUMENT]" + ambiguous documentType must not guess
+  const ambiguous = findMatchingDocumentForEvidence(docs, {
+    fileName: "[REDACTED DOCUMENT]",
+    documentType: "INCOME"
+  });
+  assert.strictEqual(ambiguous, undefined);
 });

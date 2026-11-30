@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { normalizeFindingsAndEvidence } from "../shared/evidence.ts";
+import { findMatchingDocumentForEvidence, normalizeFindingsAndEvidence } from "../shared/evidence.ts";
 import type {
   ApplicantSessionState,
   AuditProgress,
@@ -30,6 +30,7 @@ function App(): React.JSX.Element {
   const [workflowStage, setWorkflowStage] = useState<WorkflowStage>("SCHEME_SELECTED");
   const [asOfDate, setAsOfDate] = useState<string>("2026-11-16");
   const [currentPacket, setCurrentPacket] = useState<PacketDescriptor | null>(null);
+  const [auditSourceId, setAuditSourceId] = useState<string | null>(null);
   const [auditStatus, setAuditStatus] = useState<string>("idle");
   const [progress, setProgress] = useState<AuditProgress | null>(null);
   const [auditResult, setAuditResult] = useState<RedactedAuditResult | null>(null);
@@ -200,6 +201,7 @@ function App(): React.JSX.Element {
         if (auditResult) {
           setAuditResult(null);
           setCurrentPacket(null);
+          setAuditSourceId(null);
           setAuditStatus("idle");
           setProgress(null);
           setSelectedRuleId(null);
@@ -264,16 +266,20 @@ function App(): React.JSX.Element {
 
       // Execute via backend ApplicantWorkflowManager when session is active
       if (appSession) {
+        setCurrentPacket(null);
         const executed = await window.docureadyDesktop.executeWorkflowScheme(appSession.app_id, asOfDate);
         setAppSession(executed);
         setWorkflowStage(executed.stage);
         if (executed.audit_result) {
           setAuditStatus("completed");
           setAuditResult(executed.audit_result);
+          setAuditSourceId(executed.app_id);
           if (executed.audit_result.findings.length > 0) {
             handleSelectFinding(executed.audit_result.findings[0].rule_id);
           }
         } else {
+          setAuditResult(null);
+          setAuditSourceId(null);
           setAuditStatus("failed");
           setErrorMessage(executed.last_error || "Scheme execution did not return results.");
         }
@@ -287,6 +293,7 @@ function App(): React.JSX.Element {
         asOf: asOfDate
       });
       setCurrentPacket(packet);
+      setAuditSourceId(packet.packetId);
 
       // 2. Start audit
       const response: AuditStatusResponse = await window.docureadyDesktop.startAudit(
@@ -390,9 +397,11 @@ function App(): React.JSX.Element {
         targetDocId: replacementTargetDocId,
         reaudit: replacementReaudit
       });
+      setCurrentPacket(null);
       setAppSession(updated);
       setWorkflowStage(updated.stage);
       setAuditResult(updated.audit_result ?? null);
+      setAuditSourceId(updated.audit_result ? updated.app_id : null);
       setAuditStatus(updated.audit_result ? "completed" : "idle");
       setSelectedRuleId(null);
       setSelectedEvidenceId(null);
@@ -415,6 +424,7 @@ function App(): React.JSX.Element {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setAuditResult(null);
+      setAuditSourceId(null);
       setAuditStatus("failed");
       setReplacementStatus("failed");
       setReplacementMessage(msg);
@@ -428,6 +438,7 @@ function App(): React.JSX.Element {
           setAppSession(refreshed);
           setWorkflowStage(refreshed.stage);
           setAuditResult(refreshed.audit_result ?? null);
+          setAuditSourceId(refreshed.audit_result ? refreshed.app_id : null);
         } catch {
           // Keep current session history visible if refresh fails
         }
@@ -444,14 +455,17 @@ function App(): React.JSX.Element {
       const session = appSession
         ? await window.docureadyDesktop.getWorkflowSession(appSession.app_id)
         : await window.docureadyDesktop.startApplication(schemeId, asOfDate);
+      setCurrentPacket(null);
       setAppSession(session);
       setWorkflowStage(session.stage);
       setAuditResult(session.audit_result ?? null);
+      setAuditSourceId(session.audit_result ? session.app_id : null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
         setAppSession(null);
         setAuditResult(null);
+        setAuditSourceId(null);
         setWorkflowStage("NO_APPLICATION");
       } else {
         setWorkflowStage("RECOVERABLE_ERROR");
@@ -461,7 +475,7 @@ function App(): React.JSX.Element {
   };
 
   const handleCancelAudit = async () => {
-    const targetId = currentPacket?.packetId || appSession?.app_id;
+    const targetId = appSession?.app_id || currentPacket?.packetId || auditSourceId;
     if (!targetId) return;
     try {
       await window.docureadyDesktop.cancelAudit(targetId);
@@ -474,7 +488,7 @@ function App(): React.JSX.Element {
   };
 
   const handleExport = async (format: "json" | "markdown") => {
-    const targetId = currentPacket?.packetId || appSession?.app_id;
+    const targetId = auditSourceId || auditResult?.packet_id || currentPacket?.packetId || appSession?.app_id;
     if (!targetId || !auditResult || appSession?.audit_stale) return;
     try {
       setExportMessage(null);
@@ -495,6 +509,7 @@ function App(): React.JSX.Element {
       await window.docureadyDesktop.clearSession();
       setDocuments([]);
       setCurrentPacket(null);
+      setAuditSourceId(null);
       setAuditStatus("idle");
       setProgress(null);
       setAuditResult(null);
@@ -527,12 +542,7 @@ function App(): React.JSX.Element {
     setSelectedEvidenceId(evidence.id);
     setSelectedRuleId(evidence.ruleId);
 
-    // Find matching document by file name or document type
-    const matchingDoc = documents.find(
-      (d) =>
-        d.name === evidence.fileName ||
-        d.name.toLowerCase().includes(evidence.documentType.toLowerCase())
-    );
+    const matchingDoc = findMatchingDocumentForEvidence(documents, evidence);
 
     if (matchingDoc) {
       setActiveDocumentId(matchingDoc.id);
@@ -556,11 +566,7 @@ function App(): React.JSX.Element {
 
     if (firstEv) {
       setSelectedEvidenceId(firstEv.id);
-      const matchingDoc = documents.find(
-        (d) =>
-          d.name === firstEv.fileName ||
-          d.name.toLowerCase().includes(firstEv.documentType.toLowerCase())
-      );
+      const matchingDoc = findMatchingDocumentForEvidence(documents, firstEv);
       if (matchingDoc) {
         setActiveDocumentId(matchingDoc.id);
       }

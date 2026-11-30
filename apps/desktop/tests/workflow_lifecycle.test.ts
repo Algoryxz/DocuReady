@@ -389,13 +389,18 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
     assert.ok(execErr instanceof Error);
     assert.match(execErr.message, /cancelled/i);
 
-    // Same session and replacement history must still be intact in persistent sidecar
+    // Same session and replacement history must still be intact in persistent sidecar,
+    // and the cancelled execution must not have committed an audit_result.
     const sessionAfterCancel = (await sidecarManager.getWorkflowSession(appId)) as {
       app_id: string;
+      stage: string;
+      audit_result: unknown;
       staged_documents: string[];
       replacement_history: unknown[];
     };
     assert.strictEqual(sessionAfterCancel.app_id, appId);
+    assert.strictEqual(sessionAfterCancel.stage, "READY_FOR_VALIDATION");
+    assert.strictEqual(sessionAfterCancel.audit_result, null);
     assert.strictEqual(sessionAfterCancel.staged_documents.length, 6);
     assert.strictEqual(sessionAfterCancel.replacement_history.length, 1);
 
@@ -418,4 +423,63 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
     (n) => n.startsWith("docuready-wf-") && !beforeWfDirs.has(n)
   );
   assert.deepStrictEqual(afterWfDirs, []);
+});
+
+test("A1 + A6: Cancelling applicant A leaves applicant B pending request and session intact", async () => {
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const synthPacketDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-corr-"));
+  const workspaceManager = new WorkspaceManager(tmpWs);
+  await workspaceManager.initialize();
+  const sidecarManager = new SidecarManager(tmpWs);
+  await sidecarManager.start();
+
+  try {
+    const files = (await fs.readdir(synthPacketDir)).filter((f) => f.endsWith(".pdf")).sort();
+    const docIds: string[] = [];
+    for (const f of files) {
+      const doc = await workspaceManager.registerDocument(path.join(synthPacketDir, f));
+      if (doc) docIds.push(doc.id);
+    }
+
+    const sessA = (await sidecarManager.startApplication("generic.demo", "2026-11-16")) as { app_id: string };
+    const sessB = (await sidecarManager.startApplication("generic.demo", "2026-11-16")) as { app_id: string };
+
+    const stagedA = await workspaceManager.stageWorkflowDocuments(sessA.app_id, docIds);
+    try {
+      await sidecarManager.addWorkflowDocuments(sessA.app_id, stagedA.stagedPaths);
+    } finally {
+      await stagedA.cleanup();
+    }
+    const stagedB = await workspaceManager.stageWorkflowDocuments(sessB.app_id, docIds);
+    try {
+      await sidecarManager.addWorkflowDocuments(sessB.app_id, stagedB.stagedPaths);
+    } finally {
+      await stagedB.cleanup();
+    }
+
+    // Start audit for A, queue independent session retrieval for B, and cancel A
+    const execA = sidecarManager
+      .executeWorkflowScheme(sessA.app_id, "2026-11-16")
+      .then(() => null)
+      .catch((err: unknown) => err);
+    const getBPromise = sidecarManager.getWorkflowSession(sessB.app_id) as Promise<{ app_id: string }>;
+
+    const cancelA = await sidecarManager.cancelAudit(sessA.app_id);
+    assert.strictEqual(cancelA.status, "cancelled");
+    const errA = await execA;
+    assert.ok(errA instanceof Error);
+    assert.match(errA.message, /cancelled/i);
+
+    const resB = await getBPromise;
+    assert.strictEqual(resB.app_id, sessB.app_id);
+
+    // Sidecar remains alive and both sessions remain accessible
+    const checkA = (await sidecarManager.getWorkflowSession(sessA.app_id)) as { app_id: string };
+    assert.strictEqual(checkA.app_id, sessA.app_id);
+  } finally {
+    await sidecarManager.shutdown();
+    await workspaceManager.clearAll();
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  }
 });

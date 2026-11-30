@@ -118,7 +118,11 @@ export class IpcHandlerRegistry {
       if (asOf !== undefined && (typeof asOf !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(asOf))) {
         throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
       }
-      return await this.sidecarManager.validateWorkflowDocuments(appId.trim(), asOf);
+      const cleanAppId = appId.trim();
+      if (asOf !== undefined) {
+        this.auditResults.delete(cleanAppId);
+      }
+      return await this.sidecarManager.validateWorkflowDocuments(cleanAppId, asOf);
     });
 
     ipcMain.handle("workflow:execute", async (event, arg: unknown) => {
@@ -134,6 +138,7 @@ export class IpcHandlerRegistry {
         throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
       }
       const cleanAppId = appId.trim();
+      this.auditResults.delete(cleanAppId);
       const session = (await this.sidecarManager.executeWorkflowScheme(cleanAppId, asOf)) as {
         audit_result?: unknown;
       };
@@ -195,6 +200,7 @@ export class IpcHandlerRegistry {
         cleanSlotId = slotId.trim();
       }
 
+      this.auditResults.delete(cleanAppId);
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
       try {
         const session = (await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {

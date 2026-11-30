@@ -172,9 +172,16 @@ test("A8 E2E Acceptance: full lifecycle, replacement, malformed RPC rejection, a
     assert.strictEqual(mdExp.ok, true);
     assert.match(await fs.readFile(mdOut, "utf-8"), /applicant-side clerical pre-flight check/i);
 
-    // 4. Sidecar disconnection recovery (cancelAudit respawns cleanly)
-    const cancelled = await bridge.cancelAudit(packet.packetId);
+    // 4. In-flight cancellation & sidecar continuity
+    const packet2 = await bridge.createPacket({
+      documentIds: docIds,
+      schemeId: "generic.demo",
+      asOf: "2026-11-13"
+    });
+    const inflightAudit = bridge.startAudit(packet2.packetId).catch((err: unknown) => err);
+    const cancelled = await bridge.cancelAudit(packet2.packetId);
     assert.strictEqual(cancelled.status, "cancelled");
+    await inflightAudit;
     const healthAfter = await bridge.getEngineHealth();
     assert.strictEqual(healthAfter.ok, true);
   } finally {
