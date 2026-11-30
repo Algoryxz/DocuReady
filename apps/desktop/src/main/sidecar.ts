@@ -638,18 +638,31 @@ export class SidecarManager extends EventEmitter {
     // Reject all in-flight audit requests
     this.rejectAllPending(new Error("Audit was cancelled by user."));
 
-    // Hard kill and respawn to guarantee immediate cancellation of heavy Python loops
-    if (this.child) {
+    // Cooperatively cancel the active job without terminating the persistent sidecar
+    // so in-memory ApplicantWorkflowManager sessions and managed temp workspaces remain intact.
+    let cooperativeOk = false;
+    if (this.child && !this.child.killed) {
       try {
-        this.child.kill("SIGTERM");
+        const res = await this.sendRequest("cancel_audit", { target_id: packetId }, 3000);
+        cooperativeOk = Boolean(res?.ok);
       } catch {
-        // Ignore kill errors
+        cooperativeOk = false;
       }
-      this.child = null;
     }
 
-    // Respawn cleanly
-    await this.start().catch(() => {});
+    if (!cooperativeOk && this.child) {
+      try {
+        await this.sendRequest("shutdown", {}, 1500).catch(() => {});
+      } finally {
+        try {
+          this.child?.kill("SIGTERM");
+        } catch {
+          // Ignore kill errors
+        }
+        this.child = null;
+        await this.start().catch(() => {});
+      }
+    }
 
     return {
       jobId: activeJobId,

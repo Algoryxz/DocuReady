@@ -15,7 +15,7 @@ from docuready.domain.models import DocumentType
 from docuready.ingest.extractor import DocumentExtractor
 from docuready.interfaces.cli import main as cli_main
 from docuready.normalize.normalizer import compare_names, normalize_name
-from docuready.pipeline import AuditPipeline
+from docuready.pipeline import AuditCancelledError, AuditPipeline
 from docuready.workflow import ApplicantWorkflowManager, list_available_schemes
 
 
@@ -250,3 +250,42 @@ def test_indic_script_separation_and_zwnj_normalization() -> None:
     assert normalize_name("ରାମ\u200dଚନ୍ଦ୍ର") == "ରାମଚନ୍ଦ୍ର"
     match_res = compare_names("রাম", "રામ")
     assert match_res["grade"] == MatchGrade.AMBIGUOUS
+
+
+def test_workflow_cooperative_cancellation_preserves_session_and_history(tmp_path: Path) -> None:
+    mgr = ApplicantWorkflowManager(base_workspace=tmp_path / "ws")
+    session = mgr.start_application("generic.demo", as_of="2026-11-13")
+
+    app_form = _make_pdf(
+        tmp_path / "application_form.pdf",
+        "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
+    )
+    income_cert = _make_pdf(
+        tmp_path / "income_cert.pdf",
+        "Applicant Name: Priya Nair\nAnnual Family Income: 95000\nIssue Date: 01/01/2026",
+    )
+    mgr.add_documents(session.app_id, [str(app_form), str(income_cert)])
+
+    new_income = _make_pdf(
+        tmp_path / "income_cert_v2.pdf",
+        "Applicant Name: Priya Nair\nAnnual Family Income: 95000\nIssue Date: 02/01/2026",
+    )
+    mgr.replace_document(
+        session.app_id,
+        str(new_income),
+        slot_id="income_certificate",
+        reaudit=False,
+    )
+
+    with pytest.raises(AuditCancelledError):
+        mgr.execute_scheme(session.app_id, cancel_check=lambda: True)
+
+    preserved = mgr.get_session(session.app_id)
+    assert preserved.app_id == session.app_id
+    assert len(preserved.staged_documents) == 2
+    assert len(preserved.replacement_history) == 1
+    assert preserved.stage.value == "READY_FOR_VALIDATION"
+
+    completed = mgr.execute_scheme(session.app_id)
+    assert completed.audit_result is not None
+

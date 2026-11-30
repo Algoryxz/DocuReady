@@ -21,13 +21,13 @@ import uuid
 from datetime import date, datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 from docuready.domain.enums import DocumentLifecycleState, Readiness, SlotState, Status
 from docuready.domain.models import DOC_TYPE_LABELS, DocumentType, SlotStatusSummary
-from docuready.pipeline import AuditPipeline
+from docuready.pipeline import AuditCancelledError, AuditPipeline
 from docuready.report.redact import get_safe_logger, redact_audit_result_dict
 from docuready.rules.loader import PackLoadError, load_pack
 from docuready.rules.primitives import resolve_doc_type
@@ -482,7 +482,11 @@ class ApplicantWorkflowManager:
 
         return rec.state.model_copy(deep=True), UploadResult(accepted=accepted, rejected=rejected)
 
-    def _run_pipeline(self, rec: _SessionRecord) -> tuple[Any, Dict[Any, Any]]:
+    def _run_pipeline(
+        self,
+        rec: _SessionRecord,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> tuple[Any, Dict[Any, Any]]:
         pack_dir = resolve_scheme_pack_dir(rec.state.scheme_id, packs_root=rec.packs_root)
         allow_draft = rec.state.scheme_id == "generic.demo"
         pipeline = AuditPipeline(
@@ -494,9 +498,15 @@ class ApplicantWorkflowManager:
             str(rec.workspace_dir),
             packet_id=rec.state.app_id,
             as_of=date.fromisoformat(rec.state.as_of),
+            cancel_check=cancel_check,
         )
 
-    def validate_documents(self, app_id: str, as_of: Optional[str] = None) -> ApplicantSessionState:
+    def validate_documents(
+        self,
+        app_id: str,
+        as_of: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> ApplicantSessionState:
         rec = self._require_session(app_id)
         if as_of is not None:
             date.fromisoformat(as_of)
@@ -506,8 +516,13 @@ class ApplicantWorkflowManager:
             rec.state.last_error = "No documents staged for validation."
             raise ValueError(rec.state.last_error)
 
+        prev_stage = rec.state.stage
         try:
-            audit_res, _ = self._run_pipeline(rec)
+            audit_res, _ = self._run_pipeline(rec, cancel_check=cancel_check)
+        except AuditCancelledError:
+            rec.state.stage = prev_stage
+            rec.state.last_error = None
+            raise
         except Exception as exc:
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = str(exc)
@@ -522,7 +537,12 @@ class ApplicantWorkflowManager:
         rec.state.last_error = None
         return rec.state.model_copy(deep=True)
 
-    def execute_scheme(self, app_id: str, as_of: Optional[str] = None) -> ApplicantSessionState:
+    def execute_scheme(
+        self,
+        app_id: str,
+        as_of: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> ApplicantSessionState:
         rec = self._require_session(app_id)
         if as_of is not None:
             date.fromisoformat(as_of)
@@ -532,9 +552,14 @@ class ApplicantWorkflowManager:
             rec.state.last_error = "No documents staged for scheme execution."
             raise ValueError(rec.state.last_error)
 
+        prev_stage = rec.state.stage
         rec.state.stage = WorkflowStage.EXECUTING_SCHEME
         try:
-            audit_res, _ = self._run_pipeline(rec)
+            audit_res, _ = self._run_pipeline(rec, cancel_check=cancel_check)
+        except AuditCancelledError:
+            rec.state.stage = prev_stage
+            rec.state.last_error = None
+            raise
         except Exception as exc:
             rec.state.audit_result = None
             rec.state.slot_statuses = []

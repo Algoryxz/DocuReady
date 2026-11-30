@@ -10,7 +10,7 @@ import time
 import warnings
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from docuready.domain.models import (
     DocumentType, ExtractedDocument, AuditResult, FindingStatus
 )
@@ -22,6 +22,10 @@ from docuready.report.redact import get_safe_logger
 
 Tuple_Audit = Tuple[AuditResult, Dict[DocumentType, ExtractedDocument]]
 logger = get_safe_logger("docuready.pipeline")
+
+
+class AuditCancelledError(Exception):
+    """Raised when an in-flight audit is cooperatively cancelled."""
 
 
 def _resolve_default_pack_dir() -> Path:
@@ -118,6 +122,7 @@ class AuditPipeline:
         packet_id: Optional[str] = None,
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple_Audit:
         """
         Ingests all PDF documents in packet_dir, extracts fields with provenance,
@@ -148,6 +153,8 @@ class AuditPipeline:
 
         if os.path.exists(packet_dir):
             for file_name in sorted(os.listdir(packet_dir)):
+                if cancel_check is not None and cancel_check():
+                    raise AuditCancelledError("Audit was cancelled by user.")
                 stem, ext = os.path.splitext(file_name.lower())
                 if ext in (".pdf", ".png", ".jpg", ".jpeg"):
                     file_path = os.path.join(packet_dir, file_name)
@@ -160,6 +167,9 @@ class AuditPipeline:
                     slot_files.setdefault(target_slot, []).append(file_name)
                     if target_slot not in extracted_docs:
                         extracted_docs[target_slot] = extracted
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
 
         # Run validation
         logger.info("Extracted %d documents for packet %s", len(extracted_docs), pid)

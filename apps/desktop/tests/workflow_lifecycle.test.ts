@@ -325,3 +325,97 @@ test("Human Review UX: REVIEW/MANUAL_REVIEW & MISSING Taxonomy Normalization and
   assert.strictEqual(passOnly.length, 1);
   assert.strictEqual(passOnly[0].rule_id, "RULE-CASTE-01");
 });
+
+test("Workflow Cancellation preserves in-memory session, document history, and cleans temp workspace on shutdown", async () => {
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const synthPacketDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
+
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-cancel-"));
+  const beforeWfDirs = new Set(
+    (await fs.readdir(os.tmpdir())).filter((n) => n.startsWith("docuready-wf-"))
+  );
+
+  const workspaceManager = new WorkspaceManager(tmpWs);
+  await workspaceManager.initialize();
+
+  const sidecarManager = new SidecarManager(tmpWs);
+  await sidecarManager.start();
+
+  try {
+    const files = (await fs.readdir(synthPacketDir)).filter((f) => f.endsWith(".pdf")).sort();
+    const docIds: string[] = [];
+    for (const f of files) {
+      const doc = await workspaceManager.registerDocument(path.join(synthPacketDir, f));
+      if (doc) docIds.push(doc.id);
+    }
+
+    const started = (await sidecarManager.startApplication("generic.demo", "2026-11-16")) as {
+      app_id: string;
+    };
+    const appId = started.app_id;
+
+    const staged = await workspaceManager.stageWorkflowDocuments(appId, docIds);
+    try {
+      await sidecarManager.addWorkflowDocuments(appId, staged.stagedPaths);
+    } finally {
+      await staged.cleanup();
+    }
+
+    // Create a replacement history entry before cancelling
+    const repDoc = await workspaceManager.registerDocument(path.join(synthPacketDir, "income_cert.pdf"));
+    assert.ok(repDoc);
+    const repStaged = await workspaceManager.stageWorkflowDocuments(appId, [repDoc.id]);
+    try {
+      await sidecarManager.replaceWorkflowDocument(
+        appId,
+        repStaged.stagedPaths[0],
+        { slotId: "income_certificate", reaudit: false }
+      );
+    } finally {
+      await repStaged.cleanup();
+    }
+
+    // Launch workflow execution and cancel mid-flight
+    const execOutcome = sidecarManager
+      .executeWorkflowScheme(appId, "2026-11-16")
+      .then(() => null)
+      .catch((err: unknown) => err);
+    await new Promise((r) => setTimeout(r, 50));
+    const cancelRes = await sidecarManager.cancelAudit(appId);
+    assert.strictEqual(cancelRes.status, "cancelled");
+    assert.strictEqual(cancelRes.packetId, appId);
+
+    const execErr = await execOutcome;
+    assert.ok(execErr instanceof Error);
+    assert.match(execErr.message, /cancelled/i);
+
+    // Same session and replacement history must still be intact in persistent sidecar
+    const sessionAfterCancel = (await sidecarManager.getWorkflowSession(appId)) as {
+      app_id: string;
+      staged_documents: string[];
+      replacement_history: unknown[];
+    };
+    assert.strictEqual(sessionAfterCancel.app_id, appId);
+    assert.strictEqual(sessionAfterCancel.staged_documents.length, 6);
+    assert.strictEqual(sessionAfterCancel.replacement_history.length, 1);
+
+    // Re-executing on the preserved session succeeds
+    const reExecuted = (await sidecarManager.executeWorkflowScheme(appId, "2026-11-16")) as {
+      app_id: string;
+      audit_result: { packet_id: string } | null;
+    };
+    assert.strictEqual(reExecuted.app_id, appId);
+    assert.ok(reExecuted.audit_result);
+    assert.strictEqual(reExecuted.audit_result.packet_id, appId);
+  } finally {
+    await sidecarManager.shutdown();
+    await workspaceManager.clearAll();
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  }
+
+  // Verify no abandoned docuready-wf-* temp directories remain after shutdown
+  const afterWfDirs = (await fs.readdir(os.tmpdir())).filter(
+    (n) => n.startsWith("docuready-wf-") && !beforeWfDirs.has(n)
+  );
+  assert.deepStrictEqual(afterWfDirs, []);
+});

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
+import threading
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 # Ensure source-mode sidecar imports its own repository's src/ before any external editable install
 if not getattr(sys, "frozen", False):
@@ -42,17 +44,29 @@ if hasattr(sys.stdin, "reconfigure"):
         pass
 
 
+_WRITE_LOCK = threading.Lock()
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_CANCEL_EVENT: Optional[threading.Event] = None
+
+
+def _signal_active_cancel() -> None:
+    with _ACTIVE_LOCK:
+        if _ACTIVE_CANCEL_EVENT is not None:
+            _ACTIVE_CANCEL_EVENT.set()
+
+
 def _write_frame(payload: dict[str, Any]) -> None:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-    try:
-        sys.stdout.write(data)
-    except UnicodeEncodeError:
-        if hasattr(sys.stdout, "buffer"):
-            sys.stdout.buffer.write(data.encode("utf-8"))
-            sys.stdout.buffer.flush()
-            return
-        raise
-    sys.stdout.flush()
+    with _WRITE_LOCK:
+        try:
+            sys.stdout.write(data)
+        except UnicodeEncodeError:
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(data.encode("utf-8"))
+                sys.stdout.buffer.flush()
+                return
+            raise
+        sys.stdout.flush()
 
 
 def _workspace_path(raw_path: Any) -> Path:
@@ -137,7 +151,7 @@ def _get_workflow_manager():
     return _WORKFLOW_MANAGER
 
 
-def _handle(request: dict[str, Any]) -> dict[str, Any]:
+def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     from docuready import __version__ as engine_version
 
     request_id = request.get("id")
@@ -172,6 +186,18 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
                 "ocr_error": ocr_info.get("error"),
                 "tesseract_version": ocr_info.get("version"),
                 "tesseract_path": ocr_info.get("binary_path"),
+            },
+        }
+
+    if method == "cancel_audit":
+        _signal_active_cancel()
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "status": "cancelled",
+                "target_id": params.get("target_id"),
             },
         }
 
@@ -258,6 +284,7 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             str(packet_dir),
             packet_id=packet_id,
             as_of=effective_date,
+            cancel_check=cancel_check,
         )
 
         # Stage 3: Validation
@@ -368,6 +395,7 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         state = _get_workflow_manager().validate_documents(
             app_id=params.get("app_id", ""),
             as_of=params.get("as_of"),
+            cancel_check=cancel_check,
         )
         return {
             "protocol": PROTOCOL_VERSION,
@@ -380,6 +408,7 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         state = _get_workflow_manager().execute_scheme(
             app_id=params.get("app_id", ""),
             as_of=params.get("as_of"),
+            cancel_check=cancel_check,
         )
         return {
             "protocol": PROTOCOL_VERSION,
@@ -417,92 +446,191 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
     raise ValueError("Unsupported sidecar method.")
 
 
+def _dispatch_request(request: dict[str, Any]) -> bool:
+    """Execute one validated protocol request on the worker thread. Returns True on shutdown."""
+    global _ACTIVE_CANCEL_EVENT
+    method = request.get("method")
+    request_id = request.get("id") if isinstance(request, dict) else None
+    cancel_event = threading.Event() if method in ("audit_packet", "workflow_validate", "workflow_execute") else None
+
+    if cancel_event is not None:
+        with _ACTIVE_LOCK:
+            _ACTIVE_CANCEL_EVENT = cancel_event
+
+    try:
+        response = _handle(
+            request,
+            cancel_check=cancel_event.is_set if cancel_event is not None else None,
+        )
+        _write_frame(response)
+        return method == "shutdown"
+    except KeyError as exc:
+        _write_frame(
+            {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": "SESSION_EXPIRED",
+                    "message": f"Application session not found or expired ({exc}). Please start a new application.",
+                },
+            }
+        )
+    except Exception as exc:  # protocol boundary: never leak raw exception text to renderer
+        exc_name = type(exc).__name__
+        exc_msg = str(exc)
+        print(
+            f"sidecar request failed ({exc_name}): {exc_msg}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+        # Map to structured error code
+        code = "REQUEST_FAILED"
+        if exc_name == "AuditCancelledError":
+            code = "AUDIT_CANCELLED"
+        elif "protocol version" in exc_msg.lower():
+            code = "INVALID_PROTOCOL_VERSION"
+        elif "outside the managed workspace" in exc_msg.lower() or "workspace root" in exc_msg.lower():
+            code = "WORKSPACE_VIOLATION"
+        elif "unsupported sidecar method" in exc_msg.lower():
+            code = "UNSUPPORTED_METHOD"
+        elif "request frame must be a json object" in exc_msg.lower() or "request id" in exc_msg.lower():
+            code = "INVALID_REQUEST"
+
+        _write_frame(
+            {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": code,
+                    "message": (
+                        "Audit was cancelled by user."
+                        if code == "AUDIT_CANCELLED"
+                        else "The requested operation could not be completed."
+                    ),
+                },
+            }
+        )
+    finally:
+        if cancel_event is not None:
+            with _ACTIVE_LOCK:
+                if _ACTIVE_CANCEL_EVENT is cancel_event:
+                    _ACTIVE_CANCEL_EVENT = None
+    return False
+
+
 def main() -> int:
-    for raw_line in sys.stdin.buffer:
-        request: Any = None
-        if len(raw_line) > MAX_REQUEST_BYTES:
-            _write_frame(
-                {
-                    "protocol": PROTOCOL_VERSION,
-                    "id": None,
-                    "ok": False,
-                    "error": {
-                        "code": "REQUEST_TOO_LARGE",
-                        "message": "Request exceeded the protocol size limit.",
-                    },
-                }
-            )
-            continue
+    work_queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
 
+    def _reader_loop() -> None:
         try:
-            line_str = raw_line.decode("utf-8")
-        except UnicodeDecodeError:
-            _write_frame(
-                {
-                    "protocol": PROTOCOL_VERSION,
-                    "id": None,
-                    "ok": False,
-                    "error": {
-                        "code": "INVALID_ENCODING",
-                        "message": "Protocol requests must be valid UTF-8.",
-                    },
-                }
-            )
-            continue
+            while True:
+                raw_line = sys.stdin.buffer.readline()
+                if not raw_line:
+                    break
+                if len(raw_line) > MAX_REQUEST_BYTES:
+                    _write_frame(
+                        {
+                            "protocol": PROTOCOL_VERSION,
+                            "id": None,
+                            "ok": False,
+                            "error": {
+                                "code": "REQUEST_TOO_LARGE",
+                                "message": "Request exceeded the protocol size limit.",
+                            },
+                        }
+                    )
+                    continue
 
-        try:
-            request = json.loads(line_str)
-            if not isinstance(request, dict):
-                raise ValueError("Request frame must be a JSON object.")
-            response = _handle(request)
-            _write_frame(response)
-            if request.get("method") == "shutdown":
-                return 0
-        except KeyError as exc:
-            request_id = request.get("id") if isinstance(request, dict) else None
-            _write_frame(
-                {
-                    "protocol": PROTOCOL_VERSION,
-                    "id": request_id,
-                    "ok": False,
-                    "error": {
-                        "code": "SESSION_EXPIRED",
-                        "message": f"Application session not found or expired ({exc}). Please start a new application.",
-                    },
-                }
-            )
-        except Exception as exc:  # protocol boundary: never leak raw exception text to renderer
-            exc_name = type(exc).__name__
-            exc_msg = str(exc)
-            print(
-                f"sidecar request failed ({exc_name}): {exc_msg}",
-                file=sys.stderr,
-                flush=True,
-            )
-            request_id = request.get("id") if isinstance(request, dict) else None
+                try:
+                    line_str = raw_line.decode("utf-8")
+                except UnicodeDecodeError:
+                    _write_frame(
+                        {
+                            "protocol": PROTOCOL_VERSION,
+                            "id": None,
+                            "ok": False,
+                            "error": {
+                                "code": "INVALID_ENCODING",
+                                "message": "Protocol requests must be valid UTF-8.",
+                            },
+                        }
+                    )
+                    continue
 
-            # Map to structured error code
-            code = "REQUEST_FAILED"
-            if "protocol version" in exc_msg.lower():
-                code = "INVALID_PROTOCOL_VERSION"
-            elif "outside the managed workspace" in exc_msg.lower() or "workspace root" in exc_msg.lower():
-                code = "WORKSPACE_VIOLATION"
-            elif "unsupported sidecar method" in exc_msg.lower():
-                code = "UNSUPPORTED_METHOD"
-            elif "request frame must be a json object" in exc_msg.lower() or "request id" in exc_msg.lower():
-                code = "INVALID_REQUEST"
+                try:
+                    request = json.loads(line_str)
+                except Exception as exc:
+                    print(
+                        f"sidecar request failed ({type(exc).__name__}): {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    _write_frame(
+                        {
+                            "protocol": PROTOCOL_VERSION,
+                            "id": None,
+                            "ok": False,
+                            "error": {
+                                "code": "REQUEST_FAILED",
+                                "message": "The requested operation could not be completed.",
+                            },
+                        }
+                    )
+                    continue
 
-            _write_frame(
-                {
-                    "protocol": PROTOCOL_VERSION,
-                    "id": request_id,
-                    "ok": False,
-                    "error": {
-                        "code": code,
-                        "message": "The requested operation could not be completed.",
-                    },
-                }
-            )
+                if not isinstance(request, dict):
+                    _write_frame(
+                        {
+                            "protocol": PROTOCOL_VERSION,
+                            "id": None,
+                            "ok": False,
+                            "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "The requested operation could not be completed.",
+                            },
+                        }
+                    )
+                    continue
+
+                method = request.get("method")
+                if method == "cancel_audit":
+                    _dispatch_request(request)
+                    continue
+
+                if method == "shutdown":
+                    _signal_active_cancel()
+                    work_queue.put(request)
+                    return
+
+                work_queue.put(request)
+        finally:
+            work_queue.put(None)
+
+    # Pre-import heavy native modules (numpy/pymupdf/pytesseract) on the main thread
+    # before starting the stdin reader thread to avoid Windows C-runtime import locks.
+    import docuready.ingest.tesseract_discovery  # noqa: F401
+    import docuready.pipeline  # noqa: F401
+    import docuready.workflow  # noqa: F401
+
+    reader = threading.Thread(target=_reader_loop, name="docuready-sidecar-reader", daemon=True)
+    reader.start()
+
+    try:
+        while True:
+            item = work_queue.get()
+            try:
+                if item is None:
+                    break
+                if _dispatch_request(item):
+                    return 0
+            finally:
+                work_queue.task_done()
+    finally:
+        if "_WORKFLOW_MANAGER" in globals() and _WORKFLOW_MANAGER is not None:
+            _WORKFLOW_MANAGER.cleanup_owned_workspace()
     return 0
 
 
