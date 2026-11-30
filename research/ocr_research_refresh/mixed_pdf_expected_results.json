@@ -1,0 +1,103 @@
+[
+  {
+    "id": "01_digital_3page",
+    "passed": true,
+    "page_count": 3,
+    "extraction_method": "NATIVE_VECTOR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 56.3,
+    "fields": [
+      "applicant_name",
+      "annual_income"
+    ]
+  },
+  {
+    "id": "02_scanned_3page",
+    "passed": true,
+    "page_count": 3,
+    "extraction_method": "LOCAL_OCR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 6430.52,
+    "fields": [
+      "applicant_name",
+      "annual_income",
+      "certificate_no"
+    ]
+  },
+  {
+    "id": "03_digital_scanned_digital",
+    "passed": true,
+    "page_count": 3,
+    "extraction_method": "LOCAL_OCR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 2043.49,
+    "fields": [
+      "applicant_name",
+      "annual_income",
+      "certificate_no"
+    ]
+  },
+  {
+    "id": "04_scanned_digital",
+    "passed": true,
+    "page_count": 2,
+    "extraction_method": "LOCAL_OCR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 2671.56,
+    "fields": [
+      "annual_income",
+      "applicant_name"
+    ]
+  },
+  {
+    "id": "05_hybrid_separate_image",
+    "passed": true,
+    "page_count": 1,
+    "extraction_method": "LOCAL_OCR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 454.32,
+    "fields": [
+      "applicant_name",
+      "annual_income",
+      "certificate_no"
+    ]
+  },
+  {
+    "id": "06_hybrid_overlapping_image",
+    "passed": true,
+    "page_count": 1,
+    "extraction_method": "NATIVE_VECTOR",
+    "status": "VALID",
+    "missing_tokens": [],
+    "latency_ms": 47.25,
+    "fields": [
+      "annual_income",
+      "income_cert_no"
+    ]
+  },
+  {
+    "id": "07_unreadable_image",
+    "passed": true,
+    "page_count": 1,
+    "extraction_method": "LOCAL_OCR",
+    "status": "UNREADABLE",
+    "missing_tokens": [],
+    "latency_ms": 530.03,
+    "fields": []
+  },
+  {
+    "id": "08_blank_page",
+    "passed": true,
+    "page_count": 1,
+    "extraction_method": "LOCAL_OCR",
+    "status": "UNREADABLE",
+    "missing_tokens": [],
+    "latency_ms": 521.92,
+    "fields": []
+  }
+]

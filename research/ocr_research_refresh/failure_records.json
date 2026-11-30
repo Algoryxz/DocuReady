@@ -1,0 +1,130 @@
+[
+  {
+    "sample_id": "indicdlp_ocr_en_000",
+    "language": "English",
+    "expected_lang": "eng",
+    "selected_strategy": "GLOBAL_MULTILINGUAL",
+    "selected_lang": "eng+hin+ori",
+    "ink_density": 0.1288,
+    "dimensions": [
+      356,
+      78
+    ],
+    "cer": 0.5455,
+    "wer": 1.0,
+    "ref_preview": "Mid=Pacific",
+    "hyp_preview": "Jlactfic"
+  },
+  {
+    "sample_id": "indicdlp_ocr_en_002",
+    "language": "English",
+    "expected_lang": "eng",
+    "selected_strategy": "MONOLINGUAL_HIN",
+    "selected_lang": "hin",
+    "ink_density": 0.1628,
+    "dimensions": [
+      398,
+      123
+    ],
+    "cer": 1.0,
+    "wer": 1.0,
+    "ref_preview": "Program",
+    "hyp_preview": "[9009॥ वा॥।"
+  },
+  {
+    "sample_id": "indicdlp_ocr_en_007",
+    "language": "English",
+    "expected_lang": "eng",
+    "selected_strategy": "MONOLINGUAL_ORI",
+    "selected_lang": "ori",
+    "ink_density": 0.1095,
+    "dimensions": [
+      844,
+      84
+    ],
+    "cer": 1.0,
+    "wer": 1.0,
+    "ref_preview": "Enroute Honolulu to Los Angeles",
+    "hyp_preview": "72111.121110( ` [1 ୯1101;11)। £\" ୮! 24 1101;11) ` £ ¦ 7105 .511,401ନ5"
+  },
+  {
+    "sample_id": "indicdlp_ocr_en_009",
+    "language": "English",
+    "expected_lang": "eng",
+    "selected_strategy": "GLOBAL_MULTILINGUAL",
+    "selected_lang": "eng+hin+ori",
+    "ink_density": 0.1232,
+    "dimensions": [
+      446,
+      116
+    ],
+    "cer": 0.3077,
+    "wer": 1.0,
+    "ref_preview": "Entertainment",
+    "hyp_preview": "Lutertaimuent"
+  },
+  {
+    "sample_id": "indicdlp_ocr_hi_002",
+    "language": "Hindi",
+    "expected_lang": "hin",
+    "selected_strategy": "MONOLINGUAL_HIN",
+    "selected_lang": "hin",
+    "ink_density": 0.1806,
+    "dimensions": [
+      44,
+      38
+    ],
+    "cer": 1.0,
+    "wer": 1.0,
+    "ref_preview": "11",
+    "hyp_preview": ""
+  },
+  {
+    "sample_id": "indicdlp_ocr_hi_005",
+    "language": "Hindi",
+    "expected_lang": "hin",
+    "selected_strategy": "MONOLINGUAL_ORI",
+    "selected_lang": "ori",
+    "ink_density": 0.1311,
+    "dimensions": [
+      611,
+      44
+    ],
+    "cer": 0.5741,
+    "wer": 0.625,
+    "ref_preview": "1. जीएसआर 631 (ई) दिनांक 12.7.2018 द्वारा प्रतिस्थापित",
+    "hyp_preview": "1. ୩7:72; 631 (5) ୮୪୮ 12.7.2018 5୮୮ ୩୮୮୭୮୮୮"
+  },
+  {
+    "sample_id": "indicdlp_ocr_hi_006",
+    "language": "Hindi",
+    "expected_lang": "hin",
+    "selected_strategy": "GLOBAL_MULTILINGUAL",
+    "selected_lang": "eng+hin+ori",
+    "ink_density": 0.1204,
+    "dimensions": [
+      41,
+      32
+    ],
+    "cer": 1.0,
+    "wer": 1.0,
+    "ref_preview": "-3-",
+    "hyp_preview": ""
+  },
+  {
+    "sample_id": "indicdlp_ocr_or_004",
+    "language": "Odia",
+    "expected_lang": "ori",
+    "selected_strategy": "GLOBAL_MULTILINGUAL",
+    "selected_lang": "eng+hin+ori",
+    "ink_density": 0.1475,
+    "dimensions": [
+      63,
+      34
+    ],
+    "cer": 0.8571,
+    "wer": 1.0,
+    "ref_preview": "ପରନ୍ତୁ,",
+    "hyp_preview": "dag,"
+  }
+]

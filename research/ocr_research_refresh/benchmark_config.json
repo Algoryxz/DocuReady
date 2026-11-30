@@ -1,0 +1,47 @@
+{
+  "benchmark_name": "DocuReady Post-Hackathon OCR Research Refresh Baseline",
+  "source_sha": "8a4caac54e258c2bbf7170759da154cbcad4e174",
+  "branch": "research/puredocbench-indicdlp-refresh",
+  "environment": {
+    "python_version": "3.12.10",
+    "pymupdf_version": "2.1 (MuPDF 1.28.6)",
+    "tesseract_version": "5.4.0.20240606",
+    "tessdata_dir": "sidecar/dist/docuready_sidecar/tesseract/tessdata",
+    "traineddata_sha256_prefix": {
+      "eng": "7d4322bd2a774972",
+      "hin": "4c73ffc59d497c18",
+      "ori": "36f3135e61d501a3",
+      "osd": "9cf5d576fcc47564"
+    }
+  },
+  "datasets": {
+    "indicdlp_ocr": {
+      "repo": "onath/indicdlp-eval-set-22-sample",
+      "revision": "a290507d248c6fab61fcf64bbd9f7a7f3c3384f7",
+      "evaluated_languages": ["English", "Hindi", "Odia"],
+      "unavailable_languages_count": 20,
+      "unavailable_samples_count": 200
+    },
+    "indicdlp_layout": {
+      "repo": "onath/dlp-sample",
+      "revision": "a8453c6fb8fc1284215c9d306db7cdb2434e24a5",
+      "languages": ["en", "hi", "or"],
+      "splits": ["VALIDATION", "TEST"],
+      "total_pages": 72
+    },
+    "puredocbench": {
+      "repo": "zhihengli-casia/puredocbench",
+      "revision": "a062ddb8ac38909b9817ac9df735572b6da454f1",
+      "status": "BLOCKED_ON_37GB_ARCHIVE_PACKAGING"
+    }
+  },
+  "metrics": {
+    "unicode_normalization": "NFC",
+    "whitespace_normalization": "collapse_to_single_space_and_strip",
+    "primary_text_metric": "CER",
+    "secondary_text_metric": "WER",
+    "layout_metric": "bbox_iou_at_0.5_and_mean_iou"
+  },
+  "dpi": 200,
+  "default_psm": 3
+}

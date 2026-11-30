@@ -636,11 +636,11 @@ class DocumentExtractor:
                     expected_slot=expected_type,
                 )
 
-            # 1. Inspect native text across all pages
-            native_text = ""
+            # 1. Inspect native text per page (Page-Level Selective OCR)
+            page_native_texts: List[str] = []
             try:
                 for p in doc:
-                    native_text += p.get_text() + "\n"
+                    page_native_texts.append(p.get_text() or "")
             except Exception:
                 return ExtractedDocument(
                     doc_type=expected_type or DocumentType.APPLICATION_FORM,
@@ -650,10 +650,60 @@ class DocumentExtractor:
                     expected_slot=expected_type,
                 )
 
-            # Check if native text is sufficiently dense and readable
-            has_native_text = len(native_text.strip()) >= 30 and "ILLEGIBLE" not in native_text.upper()
+            native_text = "".join(t + "\n" for t in page_native_texts)
 
-            if has_native_text:
+            # Determine per-page extraction mode:
+            # - Digital page: len(p_text.strip()) >= 30 and "ILLEGIBLE" not in p_text.upper()
+            # - Scanned page: otherwise
+            # - Hybrid page (Case D): digital page that also contains non-overlapping image-only regions
+            native_page_indices: set[int] = set()
+            scanned_page_indices: List[int] = []
+            hybrid_image_rects: Dict[int, List[pymupdf.Rect]] = {}
+
+            for p_idx, p in enumerate(doc):
+                p_txt = page_native_texts[p_idx]
+                p_has_native = len(p_txt.strip()) >= 30 and "ILLEGIBLE" not in p_txt.upper()
+                if p_has_native:
+                    native_page_indices.add(p_idx)
+                    # Check for non-overlapping image-only regions on this digital page (Case D)
+                    try:
+                        imgs = p.get_images(full=False) if hasattr(p, "get_images") else []
+                        if imgs and hasattr(p, "get_image_rects") and hasattr(p, "get_text"):
+                            text_blocks = [
+                                pymupdf.Rect(b[:4])
+                                for b in p.get_text("blocks")
+                                if len(b) >= 7 and b[6] == 0 and str(b[4]).strip()
+                            ]
+                            non_overlapping: List[pymupdf.Rect] = []
+                            seen_rects: set[Tuple[float, float, float, float]] = set()
+                            for img_info in imgs:
+                                for r in p.get_image_rects(img_info[0]):
+                                    if r.is_empty or r.width < 20 or r.height < 20:
+                                        continue
+                                    r_key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))
+                                    if r_key in seen_rects:
+                                        continue
+                                    seen_rects.add(r_key)
+                                    r_area = max(1.0, r.width * r.height)
+                                    overlaps = False
+                                    for tb in text_blocks:
+                                        inter = r & tb
+                                        if not inter.is_empty and (inter.width * inter.height) / r_area >= 0.05:
+                                            overlaps = True
+                                            break
+                                    if not overlaps:
+                                        non_overlapping.append(r)
+                            if non_overlapping:
+                                hybrid_image_rects[p_idx] = non_overlapping
+                    except Exception:
+                        pass
+                else:
+                    scanned_page_indices.append(p_idx)
+
+            has_any_ocr = bool(scanned_page_indices or hybrid_image_rects)
+
+            if not has_any_ocr and native_page_indices:
+                # Case A: Fully digital PDF
                 extraction_method = ExtractionMethod.NATIVE_VECTOR
                 raw_text = native_text
                 mean_ocr_conf = None
@@ -662,7 +712,7 @@ class DocumentExtractor:
                 doc_type = detected_type or expected_type or self._fallback_type(file_name)
                 fields = self._parse_fields_vector(doc, doc_type, file_name)
             else:
-                # 2. Trigger Local OCR fallback
+                # Case B (all scanned), Case C (mixed native + scanned pages), or Case D (hybrid page)
                 extraction_method = ExtractionMethod.LOCAL_OCR
                 if ocr_langs is not None:
                     doc_ocr_lang = normalize_ocr_langs(ocr_langs)
@@ -692,26 +742,75 @@ class DocumentExtractor:
                             },
                         )
 
-                ocr_pages: List[PageOCRData] = []
-                ocr_text_accum = []
-                all_confs = []
+                ocr_pages_with_num: List[Tuple[int, PageOCRData]] = []
+                ordered_page_texts: List[str] = []
+                all_confs: List[float] = []
+                ocr_errors: List[str] = []
 
-                for p in doc:
-                    p_ocr = _ocr_page(p, dpi=self.dpi, preferred_lang=doc_ocr_lang)
-                    ocr_pages.append(p_ocr)
-                    for l in p_ocr.lines:
-                        ocr_text_accum.append(l["text"])
-                        all_confs.append(l["confidence"])
+                for p_idx, p in enumerate(doc):
+                    p_num = p_idx + 1
+                    if p_idx in native_page_indices:
+                        p_native = page_native_texts[p_idx].strip()
+                        page_parts = [p_native] if p_native else []
+                        if p_idx in hybrid_image_rects:
+                            existing_lines_norm = {ln.strip().lower() for ln in p_native.splitlines() if ln.strip()}
+                            scale = 72.0 / float(self.dpi)
+                            for img_rect in hybrid_image_rects[p_idx]:
+                                try:
+                                    pix = p.get_pixmap(dpi=self.dpi, clip=img_rect)
+                                    try:
+                                        crop_im = PIL.Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                                    finally:
+                                        pix = None
+                                    try:
+                                        reg_data = pytesseract.image_to_data(
+                                            crop_im,
+                                            lang=normalize_ocr_langs(doc_ocr_lang),
+                                            config="--psm 6",
+                                            output_type=pytesseract.Output.DICT,
+                                            timeout=OCR_TIMEOUT_SECONDS,
+                                        )
+                                    finally:
+                                        crop_im.close()
+                                    reg_ocr = PageOCRData(reg_data, dpi=self.dpi, ocr_lang=doc_ocr_lang)
+                                    for ln in reg_ocr.lines:
+                                        ln["bbox"] = [
+                                            round(ln["bbox"][0] + img_rect.x0, 1),
+                                            round(ln["bbox"][1] + img_rect.y0, 1),
+                                            round(ln["bbox"][2] + img_rect.x0, 1),
+                                            round(ln["bbox"][3] + img_rect.y0, 1),
+                                        ]
+                                        if ln["text"].strip().lower() not in existing_lines_norm:
+                                            page_parts.append(ln["text"])
+                                            all_confs.append(ln["confidence"])
+                                    ocr_pages_with_num.append((p_num, reg_ocr))
+                                except Exception:
+                                    pass
+                        ordered_page_texts.append("\n".join(page_parts))
+                    else:
+                        p_ocr = _ocr_page(p, dpi=self.dpi, preferred_lang=doc_ocr_lang)
+                        ocr_pages_with_num.append((p_num, p_ocr))
+                        if p_ocr.ocr_error:
+                            ocr_errors.append(p_ocr.ocr_error)
+                        p_lines = []
+                        for l in p_ocr.lines:
+                            p_lines.append(l["text"])
+                            all_confs.append(l["confidence"])
+                        ordered_page_texts.append("\n".join(p_lines))
 
-                ocr_errors = [p_ocr.ocr_error for p_ocr in ocr_pages if p_ocr.ocr_error]
-                raw_text = "\n".join(ocr_text_accum)
-                mean_ocr_conf = round(sum(all_confs) / len(all_confs), 3) if all_confs else 0.0
+                raw_text = "\n".join(t for t in ordered_page_texts if t)
+                mean_ocr_conf = round(sum(all_confs) / len(all_confs), 3) if all_confs else (None if native_page_indices else 0.0)
 
                 classification = classify_document_content(raw_text)
                 detected_type = classification.candidate_type
 
-                if ocr_errors or "ILLEGIBLE" in raw_text.upper() or "ILLEGIBLE" in native_text.upper() or len(raw_text.strip()) < 20 or not all_confs:
-                    # Blank scan, unextractable raster, missing traineddata, or explicit illegible marker
+                if (
+                    ocr_errors
+                    or "ILLEGIBLE" in raw_text.upper()
+                    or "ILLEGIBLE" in native_text.upper()
+                    or len(raw_text.strip()) < 20
+                    or (not native_page_indices and not all_confs)
+                ):
                     cls_details = {
                         "is_confident": classification.is_confident,
                         "is_uncertain": classification.is_uncertain,
@@ -738,7 +837,20 @@ class DocumentExtractor:
                     )
 
                 doc_type = detected_type or expected_type or self._fallback_type(file_name)
-                fields = self._parse_fields_ocr(ocr_pages, doc_type, file_name, ocr_lang=doc_ocr_lang)
+                fields = {}
+                if native_page_indices:
+                    fields.update(self._parse_fields_vector(doc, doc_type, file_name, allowed_page_indices=native_page_indices))
+                if ocr_pages_with_num:
+                    ocr_fields = self._parse_fields_ocr(
+                        [po for _, po in ocr_pages_with_num],
+                        doc_type,
+                        file_name,
+                        ocr_lang=doc_ocr_lang,
+                        page_numbers=[pn for pn, _ in ocr_pages_with_num],
+                    )
+                    for fname, fobj in ocr_fields.items():
+                        if fname not in fields:
+                            fields[fname] = fobj
 
             return ExtractedDocument(
                 doc_type=doc_type,
@@ -796,11 +908,19 @@ class DocumentExtractor:
             return DocumentType.AADHAAR
         return DocumentType.APPLICATION_FORM
 
-    def _parse_fields_vector(self, doc: pymupdf.Document, doc_type: DocumentType, file_name: str) -> Dict[str, ExtractedField]:
+    def _parse_fields_vector(
+        self,
+        doc: pymupdf.Document,
+        doc_type: DocumentType,
+        file_name: str,
+        allowed_page_indices: Optional[set[int]] = None,
+    ) -> Dict[str, ExtractedField]:
         fields: Dict[str, ExtractedField] = {}
 
         def search_all_pages(patterns: List[str]):
             for p_idx, page in enumerate(doc):
+                if allowed_page_indices is not None and p_idx not in allowed_page_indices:
+                    continue
                 val, bbox, snip = _find_field_in_page_vector(page, patterns)
                 if val:
                     return val, bbox, snip, p_idx + 1
@@ -859,6 +979,7 @@ class DocumentExtractor:
         doc_type: DocumentType,
         file_name: str,
         ocr_lang: str = "eng",
+        page_numbers: Optional[List[int]] = None,
     ) -> Dict[str, ExtractedField]:
         fields: Dict[str, ExtractedField] = {}
 
@@ -866,7 +987,8 @@ class DocumentExtractor:
             for p_idx, p_data in enumerate(ocr_pages):
                 val, bbox, snip, conf, lbl_det, lbl_dist, cand_count = _find_field_in_ocr_page(p_data, patterns)
                 if val:
-                    return val, bbox, snip, conf, lbl_det, lbl_dist, cand_count, p_idx + 1
+                    p_num = page_numbers[p_idx] if page_numbers and p_idx < len(page_numbers) else (p_idx + 1)
+                    return val, bbox, snip, conf, lbl_det, lbl_dist, cand_count, p_num
             return None, None, "", 0.0, False, 999.0, 0, 1
 
         def add_f(field_name: str, patterns: List[str], norm_func=None):

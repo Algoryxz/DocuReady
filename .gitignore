@@ -83,3 +83,4 @@ release/
 
 # Research benchmark binary datasets (reproducible via acquire_benchmark_data.py)
 research/loop11_benchmark/data/
+research/ocr_research_refresh/data/

@@ -1,0 +1,12 @@
+{
+  "iterations": 30,
+  "lookup_p50_ms": 0.0494,
+  "lookup_p95_ms": 0.1115,
+  "cache_stats": {
+    "entries": 1,
+    "max_entries": 16,
+    "hits": 30,
+    "misses": 0
+  },
+  "peak_traced_kb": 3.19
+}

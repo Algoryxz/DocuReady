@@ -1,0 +1,96 @@
+{
+  "source_sha": "8a4caac54e258c2bbf7170759da154cbcad4e174",
+  "indicdlp_ocr": {
+    "evaluated_languages": {
+      "English": {
+        "sample_count": 10,
+        "expected_model": "eng",
+        "model_available": true,
+        "mean_cer": 0.1291,
+        "median_cer": 0.0621,
+        "mean_wer": 0.4367,
+        "routing_match_rate": 1.0,
+        "abstain_count": 0,
+        "total_ocr_invocations": 13,
+        "mean_latency_ms": 183.44
+      },
+      "Hindi": {
+        "sample_count": 10,
+        "expected_model": "hin",
+        "model_available": true,
+        "mean_cer": 0.0768,
+        "median_cer": 0.0377,
+        "mean_wer": 0.1807,
+        "routing_match_rate": 1.0,
+        "abstain_count": 0,
+        "total_ocr_invocations": 13,
+        "mean_latency_ms": 1116.97
+      },
+      "Odia": {
+        "sample_count": 10,
+        "expected_model": "ori",
+        "model_available": true,
+        "mean_cer": 0.2394,
+        "median_cer": 0.1167,
+        "mean_wer": 0.4672,
+        "routing_match_rate": 1.0,
+        "abstain_count": 0,
+        "total_ocr_invocations": 11,
+        "mean_latency_ms": 2399.19
+      }
+    },
+    "unavailable_languages": {
+      "count_languages": 20,
+      "count_samples": 200,
+      "languages": {
+        "Assamese": 10,
+        "Bengali": 10,
+        "Bodo": 10,
+        "Dogri": 10,
+        "Gujarati": 10,
+        "Kannada": 10,
+        "Kashmiri": 10,
+        "Konkani": 10,
+        "Maithili": 10,
+        "Malayalam": 10,
+        "Manipuri": 10,
+        "Marathi": 10,
+        "Nepali": 10,
+        "Punjabi": 10,
+        "Sanskrit": 10,
+        "Santhali": 10,
+        "Sindhi": 10,
+        "Tamil": 10,
+        "Telugu": 10,
+        "Urdu": 10
+      },
+      "status": "MODEL_UNAVAILABLE_NOT_SILENTLY_ROUTED_TO_ENG"
+    }
+  },
+  "indicdlp_layout": {
+    "total_pages": 72,
+    "mean_best_iou": 0.1242,
+    "region_recall_at_0_5": 0.0749,
+    "region_precision_at_0_5": 0.2859,
+    "per_language_mean_iou": {
+      "en": 0.1195,
+      "hi": 0.1155,
+      "or": 0.1377
+    }
+  },
+  "mixed_pdf_selective_ocr": {
+    "extraction_method": "LOCAL_OCR",
+    "page_count": 2,
+    "page1_native_preserved": true,
+    "page2_scanned_text_recovered": true,
+    "raw_text_length": 128
+  },
+  "performance": {
+    "cold_ms": 272.24,
+    "warm_iterations": 20,
+    "warm_p50_ms": 279.12,
+    "warm_p95_ms": 328.71,
+    "peak_traced_mb": 0.12,
+    "cold_invocations": 2
+  }
+}

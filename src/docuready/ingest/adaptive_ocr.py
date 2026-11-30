@@ -405,30 +405,40 @@ def profile_document(
         return txt
 
     try:
-        sample_txt = _probe_band(0.25, 0.45) or ""
-        res = detect_unicode_script(sample_txt) if len(sample_txt.strip()) >= 5 else None
-        # Strategy C/C+: If central strip looks monolingual LATIN, sample lower body so Latin headers cannot hide Indic bodies
-        if res and res["primary_script"] == "LATIN" and not res["is_mixed"]:
-            lower_txt = _probe_band(0.52, 0.85) or ""
-            if lower_txt.strip():
-                sample_txt = (sample_txt + "\n" + lower_txt).strip()
-                res = detect_unicode_script(sample_txt)
-            # Loop 46 (Strategy C): If combined central+lower still looks monolingual LATIN
-            # (whether lower was blank OR Latin-only), probe upper band when ink >= 0.003
-            # so Indic headers (e.g. Devanagari/Odia at y < 0.25) are not suppressed by Latin bodies.
-            # Guard: require >= 6 real Indic letter codepoints in the upper band to avoid
-            # false positives from logos, stamps, letterhead decorations.
-            # Use max_dim=500 so short header strips preserve Indic glyph height.
+        # Height-guarded probe: for short/cropped regions (h < 250 or wide aspect ratio),
+        # sub-cropping a 20% vertical band shrinks glyph height to a few pixels and causes
+        # script misrouting. Probe the full region directly instead.
+        if h < 250 or (w / max(1, h)) > 3.5:
+            sample_txt = _probe_band(0.0, 1.0, max_dim=500.0) or ""
+            res = detect_unicode_script(sample_txt) if len(sample_txt.strip()) >= 2 else None
+        else:
+            sample_txt = _probe_band(0.25, 0.45) or ""
+            res = detect_unicode_script(sample_txt) if len(sample_txt.strip()) >= 5 else None
+            # Strategy C/C+: If central strip looks monolingual LATIN, sample lower body so Latin headers cannot hide Indic bodies
             if res and res["primary_script"] == "LATIN" and not res["is_mixed"]:
-                upper_txt = _probe_band(0.05, 0.22, max_dim=500.0) or ""
-                if upper_txt.strip():
-                    dev_count = len(RE_DEVANAGARI.findall(upper_txt))
-                    ori_count = len(RE_ODIA.findall(upper_txt))
-                    indic_count = dev_count + ori_count
-                    if indic_count >= 6:
-                        sample_txt = (sample_txt + "\n" + upper_txt).strip()
-                        res = detect_unicode_script(sample_txt)
-        if res and len(sample_txt.strip()) >= 5:
+                lower_txt = _probe_band(0.52, 0.85) or ""
+                if lower_txt.strip():
+                    sample_txt = (sample_txt + "\n" + lower_txt).strip()
+                    res = detect_unicode_script(sample_txt)
+                # Loop 46 (Strategy C): If combined central+lower still looks monolingual LATIN
+                # (whether lower was blank OR Latin-only), probe upper band when ink >= 0.003
+                # so Indic headers (e.g. Devanagari/Odia at y < 0.25) are not suppressed by Latin bodies.
+                # Guard: require >= 6 real Indic letter codepoints in the upper band to avoid
+                # false positives from logos, stamps, letterhead decorations.
+                # Use max_dim=500 so short header strips preserve Indic glyph height.
+                if res and res["primary_script"] == "LATIN" and not res["is_mixed"]:
+                    upper_txt = _probe_band(0.05, 0.22, max_dim=500.0) or ""
+                    if upper_txt.strip():
+                        dev_count = len(RE_DEVANAGARI.findall(upper_txt))
+                        ori_count = len(RE_ODIA.findall(upper_txt))
+                        indic_count = dev_count + ori_count
+                        if indic_count >= 6:
+                            sample_txt = (sample_txt + "\n" + upper_txt).strip()
+                            res = detect_unicode_script(sample_txt)
+        has_indic_probe = res is not None and (
+            res["counts"].get("devanagari", 0) > 0 or res["counts"].get("odia", 0) > 0
+        )
+        if res and (len(sample_txt.strip()) >= 5 or (h < 250 and has_indic_probe)):
             profile.script_counts = res["counts"]
             profile.primary_script = res["primary_script"]
             profile.is_mixed_script = res["is_mixed"]
@@ -579,14 +589,17 @@ def execute_adaptive_ocr(
     strategy = decision.selected_strategy
     lang = decision.selected_lang
 
-    def _run_image_to_data(target_img: Image.Image, target_lang: str) -> Dict[str, List[Any]]:
+    def _run_image_to_data(target_img: Image.Image, target_lang: str, psm: Optional[int] = None) -> Dict[str, List[Any]]:
+        tw, th = target_img.size
+        eff_psm = psm if psm is not None else (6 if (th < 250 or (tw / max(1, th)) > 3.5) else 3)
         if pytesseract.image_to_data is _ORIG_PYTESSERACT_IMAGE_TO_DATA:
-            tsv_data = _PROBE_ENGINE.recognize_tsv(target_img, lang=target_lang, psm=3)
+            tsv_data = _PROBE_ENGINE.recognize_tsv(target_img, lang=target_lang, psm=eff_psm)
             if tsv_data is not None:
                 return tsv_data
         return pytesseract.image_to_data(
             target_img,
             lang=target_lang,
+            config=f"--psm {eff_psm}" if eff_psm != 3 else "",
             output_type=pytesseract.Output.DICT,
             timeout=15,
         )

@@ -1,0 +1,220 @@
+{
+  "source_sha": "8a4caac54e258c2bbf7170759da154cbcad4e174",
+  "exp1_psm": {
+    "3": {
+      "overall_mean_cer": 0.2024,
+      "overall_mean_wer": 0.4471,
+      "empty_outputs": 2,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.243,
+          "mean_wer": 0.5467,
+          "mean_ms": 135.16
+        },
+        "Hindi": {
+          "mean_cer": 0.2436,
+          "mean_wer": 0.3932,
+          "mean_ms": 1047.23
+        },
+        "Odia": {
+          "mean_cer": 0.1206,
+          "mean_wer": 0.4013,
+          "mean_ms": 1380.37
+        }
+      }
+    },
+    "4": {
+      "overall_mean_cer": 0.1559,
+      "overall_mean_wer": 0.4244,
+      "empty_outputs": 1,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.1382,
+          "mean_wer": 0.4817,
+          "mean_ms": 105.69
+        },
+        "Hindi": {
+          "mean_cer": 0.2102,
+          "mean_wer": 0.3925,
+          "mean_ms": 885.0
+        },
+        "Odia": {
+          "mean_cer": 0.1193,
+          "mean_wer": 0.3989,
+          "mean_ms": 1303.03
+        }
+      }
+    },
+    "6": {
+      "overall_mean_cer": 0.1518,
+      "overall_mean_wer": 0.4094,
+      "empty_outputs": 0,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.1291,
+          "mean_wer": 0.4367,
+          "mean_ms": 107.41
+        },
+        "Hindi": {
+          "mean_cer": 0.2102,
+          "mean_wer": 0.3925,
+          "mean_ms": 809.53
+        },
+        "Odia": {
+          "mean_cer": 0.1163,
+          "mean_wer": 0.399,
+          "mean_ms": 1249.73
+        }
+      }
+    },
+    "7": {
+      "overall_mean_cer": 0.6683,
+      "overall_mean_wer": 0.8075,
+      "empty_outputs": 12,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.4113,
+          "mean_wer": 0.61,
+          "mean_ms": 67.28
+        },
+        "Hindi": {
+          "mean_cer": 0.6805,
+          "mean_wer": 0.8125,
+          "mean_ms": 80.86
+        },
+        "Odia": {
+          "mean_cer": 0.913,
+          "mean_wer": 1.0,
+          "mean_ms": 70.2
+        }
+      }
+    },
+    "8": {
+      "overall_mean_cer": 0.6552,
+      "overall_mean_wer": 0.7942,
+      "empty_outputs": 2,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.4298,
+          "mean_wer": 0.67,
+          "mean_ms": 65.29
+        },
+        "Hindi": {
+          "mean_cer": 0.6445,
+          "mean_wer": 0.8125,
+          "mean_ms": 119.27
+        },
+        "Odia": {
+          "mean_cer": 0.8913,
+          "mean_wer": 0.9,
+          "mean_ms": 114.45
+        }
+      }
+    },
+    "ADAPTIVE_GEOM": {
+      "overall_mean_cer": 0.438,
+      "overall_mean_wer": 0.6011,
+      "empty_outputs": 8,
+      "per_language": {
+        "English": {
+          "mean_cer": 0.4113,
+          "mean_wer": 0.61,
+          "mean_ms": 37.82
+        },
+        "Hindi": {
+          "mean_cer": 0.3589,
+          "mean_wer": 0.5478,
+          "mean_ms": 670.48
+        },
+        "Odia": {
+          "mean_cer": 0.5438,
+          "mean_wer": 0.6456,
+          "mean_ms": 962.92
+        }
+      }
+    }
+  },
+  "exp2_selective_ocr": {
+    "baseline_mixed_pdf": {
+      "method": "NATIVE_VECTOR",
+      "native_preserved": true,
+      "scanned_recovered": false
+    },
+    "pymupdf_get_textpage_ocr_full_false": {
+      "supported": true,
+      "native_preserved": true,
+      "scanned_recovered": true
+    },
+    "per_page_selective_ocr": {
+      "ocr_pages_invoked": 1,
+      "native_pages_skipped": 1,
+      "native_preserved": true,
+      "scanned_recovered": true
+    }
+  },
+  "exp3_preprocessing": {
+    "original": {
+      "overall_mean_cer": 0.2024,
+      "per_language_cer": {
+        "English": 0.243,
+        "Hindi": 0.2436,
+        "Odia": 0.1206
+      }
+    },
+    "grayscale": {
+      "overall_mean_cer": 0.2024,
+      "per_language_cer": {
+        "English": 0.243,
+        "Hindi": 0.2436,
+        "Odia": 0.1206
+      }
+    },
+    "upscale_small_2x": {
+      "overall_mean_cer": 0.2024,
+      "per_language_cer": {
+        "English": 0.243,
+        "Hindi": 0.2436,
+        "Odia": 0.1206
+      }
+    },
+    "otsu": {
+      "overall_mean_cer": 0.2025,
+      "per_language_cer": {
+        "English": 0.2307,
+        "Hindi": 0.2429,
+        "Odia": 0.1338
+      }
+    },
+    "deskew": {
+      "overall_mean_cer": 0.2024,
+      "per_language_cer": {
+        "English": 0.243,
+        "Hindi": 0.2436,
+        "Odia": 0.1206
+      }
+    }
+  },
+  "exp4_routing": {
+    "total_samples": 30,
+    "current_routing": {
+      "match_rate": 0.8667,
+      "wrong_monolingual_rate": 0.1,
+      "mean_cer": 0.2793
+    },
+    "height_guarded_routing": {
+      "match_rate": 0.9,
+      "wrong_monolingual_rate": 0.1,
+      "mean_cer": 0.2427
+    }
+  },
+  "exp5_cache": {
+    "cold_ms": 15.5,
+    "warm_iterations": 25,
+    "warm_p50_ms": 0.17,
+    "warm_p95_ms": 0.2,
+    "cache_hit_rate": 1.0,
+    "invalidation_lang_miss": true,
+    "invalidation_psm_miss": true,
+    "peak_traced_mb": 0.162
+  }
+}
