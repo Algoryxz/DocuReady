@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -117,43 +118,46 @@ def test_sidecar_queued_cancellation_and_shutdown_matrix(tmp_path: Path) -> None
     # 2. Queued cancellation: start A, immediately queue B & cancel B -> B returns AUDIT_CANCELLED
     pkt_dir = tmp_path / "pkt"
     pkt_dir.mkdir()
-    _make_pdf(
-        pkt_dir / "application_form.pdf",
-        "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
-    )
+    for idx in range(4):
+        _make_pdf(
+            pkt_dir / f"application_form_{idx}.pdf",
+            "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
+        )
+    sub_env = {
+        **os.environ,
+        "DOCUREADY_WORKSPACE_ROOT": str(tmp_path),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+    }
     p2 = subprocess.Popen(
         _sidecar_cmd(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={"DOCUREADY_WORKSPACE_ROOT": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        env=sub_env,
     )
     assert p2.stdin and p2.stdout
     try:
-        p2.stdin.write(
+        batch = (
             json.dumps({
                 "protocol": 1,
                 "id": "a1",
                 "method": "audit_packet",
                 "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-a", "as_of": "2026-11-16"},
             }).encode("utf-8") + b"\n"
-        )
-        p2.stdin.write(
-            json.dumps({
+            + json.dumps({
                 "protocol": 1,
                 "id": "b1",
                 "method": "audit_packet",
                 "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-b", "as_of": "2026-11-16"},
             }).encode("utf-8") + b"\n"
-        )
-        p2.stdin.write(
-            json.dumps({
+            + json.dumps({
                 "protocol": 1,
                 "id": "cb1",
                 "method": "cancel_audit",
                 "params": {"target_id": "pkt-b", "request_id": "b1"},
             }).encode("utf-8") + b"\n"
         )
+        p2.stdin.write(batch)
         p2.stdin.flush()
 
         responses: dict[str, dict] = {}
@@ -222,7 +226,11 @@ def test_sidecar_eof_while_idle_and_during_active_work(tmp_path: Path) -> None:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={"DOCUREADY_WORKSPACE_ROOT": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        env={
+            **os.environ,
+            "DOCUREADY_WORKSPACE_ROOT": str(tmp_path),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        },
     )
     assert p_act.stdin
     p_act.stdin.write(
