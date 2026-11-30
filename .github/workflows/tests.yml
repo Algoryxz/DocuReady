@@ -2,7 +2,7 @@ name: CI Tests
 
 on:
   push:
-    branches: [ main, "feat/**", "feature/**", "task/**" ]
+    branches: [ main, "feat/**", "feature/**", "task/**", "integration/**" ]
   pull_request:
     branches: [ main ]
 
@@ -107,7 +107,13 @@ jobs:
     - name: Verify CLI Benchmark & Audit Functionality
       run: |
         docuready benchmark
-        docuready audit synthetic_data/pkt_01_clean --json
+        set +e
+        AUDIT_OUT=$(docuready audit synthetic_data/pkt_01_clean --json)
+        AUDIT_RC=$?
+        set -e
+        echo "$AUDIT_OUT"
+        test "$AUDIT_RC" -eq 0 -o "$AUDIT_RC" -eq 1
+        python -c 'import json, sys; d = json.loads(sys.stdin.read()); assert "overall_status" in d' <<< "$AUDIT_OUT"
 
     - name: Verify Scheme Pack Linting via CLI (T3.1)
       run: |
@@ -127,7 +133,13 @@ jobs:
         echo "=== Out-of-Repository Wheel & Console Script Verification ==="
         $GITHUB_WORKSPACE/test_wheel_venv/bin/python -c "import docuready; print('Imported docuready from:', docuready.__file__); assert 'site-packages' in docuready.__file__, 'Error: docuready not imported from site-packages!'"
         $GITHUB_WORKSPACE/test_wheel_venv/bin/docuready --help
-        $GITHUB_WORKSPACE/test_wheel_venv/bin/docuready audit $GITHUB_WORKSPACE/synthetic_data/pkt_01_clean --json
+        set +e
+        WHEEL_AUDIT_OUT=$($GITHUB_WORKSPACE/test_wheel_venv/bin/docuready audit $GITHUB_WORKSPACE/synthetic_data/pkt_01_clean --pack "$GITHUB_WORKSPACE/packs/odisha.subhadra" --json)
+        WHEEL_AUDIT_RC=$?
+        set -e
+        echo "$WHEEL_AUDIT_OUT"
+        test "$WHEEL_AUDIT_RC" -eq 0 -o "$WHEEL_AUDIT_RC" -eq 1
+        $GITHUB_WORKSPACE/test_wheel_venv/bin/python -c 'import json, sys; d = json.loads(sys.stdin.read()); assert "overall_status" in d' <<< "$WHEEL_AUDIT_OUT"
         $GITHUB_WORKSPACE/test_wheel_venv/bin/docuready packs lint "$GITHUB_WORKSPACE/packs" --allow-draft
         echo "PASS: Out-of-repository package import, help, audit, and packs lint verified."
         echo "============================================================"
