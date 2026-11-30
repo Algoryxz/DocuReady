@@ -5,11 +5,12 @@ import path from "node:path";
 import readline from "node:readline";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import type {
-  AuditProgress,
-  AuditStatusResponse,
-  EngineHealth,
-  RedactedAuditResult
+import {
+  assertRedactedAuditResult,
+  type AuditProgress,
+  type AuditStatusResponse,
+  type EngineHealth,
+  type RedactedAuditResult
 } from "../shared/types.ts";
 
 // Electron Forge/Vite emits the main process as CommonJS (.cjs).
@@ -431,22 +432,146 @@ export class SidecarManager extends EventEmitter {
     }
   }
 
+  public async listSchemes(): Promise<unknown[]> {
+    const response = await this.sendRequest("list_schemes", {}, 15000);
+    if (!response.ok) {
+      throw new Error(response.error?.message || "Failed to list available schemes.");
+    }
+    return Array.isArray(response.result?.schemes) ? response.result.schemes : [];
+  }
+
+  private validateWorkflowSession(session: unknown): unknown {
+    if (!session || typeof session !== "object" || Array.isArray(session)) {
+      throw new Error("Invalid workflow session payload received from sidecar.");
+    }
+    const auditResult = (session as { audit_result?: unknown }).audit_result;
+    if (auditResult !== undefined && auditResult !== null) {
+      assertRedactedAuditResult(auditResult);
+    }
+    return session;
+  }
+
+  public async startApplication(schemeId: string, asOf?: string): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_start",
+      { scheme_id: schemeId, ...(asOf ? { as_of: asOf } : {}) },
+      15000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to start application.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
+  public async selectScheme(appId: string, schemeId: string): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_select_scheme",
+      { app_id: appId, scheme_id: schemeId },
+      15000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to select scheme.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
+  public async addWorkflowDocuments(appId: string, filePaths: string[]): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_add_documents",
+      { app_id: appId, file_paths: filePaths },
+      30000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to add workflow documents.");
+    }
+    this.validateWorkflowSession(response.result.session);
+    return response.result;
+  }
+
+  public async validateWorkflowDocuments(appId: string): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_validate",
+      { app_id: appId },
+      60000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to validate workflow documents.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
+  public async executeWorkflowScheme(appId: string): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_execute",
+      { app_id: appId },
+      120000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to execute scheme.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
+  public async replaceWorkflowDocument(
+    appId: string,
+    filePath: string,
+    options: { targetDocId?: string; slotId?: string; reaudit?: boolean }
+  ): Promise<unknown> {
+    const payload: Record<string, unknown> = {
+      app_id: appId,
+      file_path: filePath,
+      reaudit: options.reaudit ?? true
+    };
+    if (options.targetDocId !== undefined) {
+      payload.target_doc_id = options.targetDocId;
+    }
+    if (options.slotId !== undefined) {
+      payload.slot_id = options.slotId;
+    }
+    const response = await this.sendRequest(
+      "workflow_replace_document",
+      payload,
+      120000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to replace workflow document.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
+  public async getWorkflowSession(appId: string): Promise<unknown> {
+    const response = await this.sendRequest(
+      "workflow_get_session",
+      { app_id: appId },
+      15000
+    );
+    if (!response.ok || !response.result?.session) {
+      throw new Error(response.error?.message || "Failed to retrieve application session.");
+    }
+    return this.validateWorkflowSession(response.result.session);
+  }
+
   public async executeAudit(
     packetDir: string,
     packetId: string,
-    asOf: string
+    asOf: string,
+    schemeId?: string
   ): Promise<AuditStatusResponse> {
     const jobId = `audit-${crypto.randomUUID()}`;
     this.currentAuditJobId = jobId;
 
     try {
+      const payload: Record<string, unknown> = {
+        packet_dir: packetDir,
+        packet_id: packetId,
+        as_of: asOf
+      };
+      if (schemeId) {
+        payload.scheme_id = schemeId;
+      }
       const response = await this.sendRequest(
         "audit_packet",
-        {
-          packet_dir: packetDir,
-          packet_id: packetId,
-          as_of: asOf
-        },
+        payload,
         120000 // 2 min timeout for packet audit
       );
 
@@ -464,7 +589,7 @@ export class SidecarManager extends EventEmitter {
         };
       }
 
-      const auditData = response.result?.audit as RedactedAuditResult;
+      const auditData = assertRedactedAuditResult(response.result?.audit);
       return {
         jobId,
         packetId,

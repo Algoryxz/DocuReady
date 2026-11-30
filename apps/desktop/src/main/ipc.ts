@@ -1,17 +1,18 @@
 import { BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent } from "electron";
 import fs from "node:fs/promises";
-import type {
-  AuditProgress,
-  AuditStatusResponse,
-  ClearSessionResult,
-  CreatePacketOptions,
-  DiagnosticReport,
-  DocumentDescriptor,
-  EngineHealth,
-  ExportReportOptions,
-  ExportReportResult,
-  PacketDescriptor,
-  RedactedAuditResult
+import {
+  assertRedactedAuditResult,
+  type AuditProgress,
+  type AuditStatusResponse,
+  type ClearSessionResult,
+  type CreatePacketOptions,
+  type DiagnosticReport,
+  type DocumentDescriptor,
+  type EngineHealth,
+  type ExportReportOptions,
+  type ExportReportResult,
+  type PacketDescriptor,
+  type RedactedAuditResult
 } from "../shared/types.ts";
 import { validateIpcSender } from "./security.ts";
 import { SidecarManager } from "./sidecar.ts";
@@ -53,6 +54,134 @@ export class IpcHandlerRegistry {
     ipcMain.handle("engine:get-health", async (event): Promise<EngineHealth> => {
       this.validateSender(event);
       return await this.sidecarManager.getHealth();
+    });
+
+    // 1b. List Available Schemes
+    ipcMain.handle("schemes:list", async (event) => {
+      this.validateSender(event);
+      return await this.sidecarManager.listSchemes();
+    });
+
+    // 1c. A6 Applicant Workflow Operations
+    ipcMain.handle("workflow:start", async (event, options: unknown) => {
+      this.validateSender(event);
+      if (!options || typeof options !== "object") {
+        throw new Error("Invalid workflow:start options.");
+      }
+      const { schemeId, asOf } = options as { schemeId?: string; asOf?: string };
+      if (typeof schemeId !== "string" || !schemeId.trim()) {
+        throw new Error("schemeId is required.");
+      }
+      return await this.sidecarManager.startApplication(schemeId.trim(), asOf);
+    });
+
+    ipcMain.handle("workflow:select-scheme", async (event, options: unknown) => {
+      this.validateSender(event);
+      if (!options || typeof options !== "object") {
+        throw new Error("Invalid workflow:select-scheme options.");
+      }
+      const { appId, schemeId } = options as { appId?: string; schemeId?: string };
+      if (typeof appId !== "string" || !appId.trim() || typeof schemeId !== "string" || !schemeId.trim()) {
+        throw new Error("appId and schemeId are required.");
+      }
+      return await this.sidecarManager.selectScheme(appId.trim(), schemeId.trim());
+    });
+
+    ipcMain.handle("workflow:add-documents", async (event, options: unknown) => {
+      this.validateSender(event);
+      if (!options || typeof options !== "object") {
+        throw new Error("Invalid workflow:add-documents options.");
+      }
+      const { appId, documentIds } = options as { appId?: string; documentIds?: string[] };
+      if (typeof appId !== "string" || !appId.trim() || !Array.isArray(documentIds) || documentIds.length === 0) {
+        throw new Error("appId and non-empty documentIds are required.");
+      }
+      const staged = await this.workspaceManager.stageWorkflowDocuments(appId.trim(), documentIds);
+      try {
+        return await this.sidecarManager.addWorkflowDocuments(appId.trim(), staged.stagedPaths);
+      } finally {
+        await staged.cleanup();
+      }
+    });
+
+    ipcMain.handle("workflow:validate", async (event, appId: unknown) => {
+      this.validateSender(event);
+      if (typeof appId !== "string" || !appId.trim()) {
+        throw new Error("Valid appId is required.");
+      }
+      return await this.sidecarManager.validateWorkflowDocuments(appId.trim());
+    });
+
+    ipcMain.handle("workflow:execute", async (event, appId: unknown) => {
+      this.validateSender(event);
+      if (typeof appId !== "string" || !appId.trim()) {
+        throw new Error("Valid appId is required.");
+      }
+      return await this.sidecarManager.executeWorkflowScheme(appId.trim());
+    });
+
+    ipcMain.handle("workflow:replace-document", async (event, options: unknown) => {
+      this.validateSender(event);
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new Error("Invalid workflow:replace-document options.");
+      }
+      const { appId, documentId, targetDocId, slotId, reaudit } = options as {
+        appId?: unknown;
+        documentId?: unknown;
+        targetDocId?: unknown;
+        slotId?: unknown;
+        reaudit?: unknown;
+      };
+      if (typeof appId !== "string" || !appId.trim()) {
+        throw new Error("Valid appId is required.");
+      }
+      const cleanAppId = this.workspaceManager.validateAppId(appId);
+
+      if (typeof documentId !== "string" || !documentId.trim() || !documentId.trim().startsWith("doc-")) {
+        throw new Error("Valid documentId is required.");
+      }
+      if (reaudit !== undefined && typeof reaudit !== "boolean") {
+        throw new Error("reaudit must be a boolean.");
+      }
+
+      const hasTargetDocId = targetDocId !== undefined;
+      const hasSlotId = slotId !== undefined;
+      if (hasTargetDocId === hasSlotId) {
+        throw new Error("Exactly one of targetDocId or slotId must be provided.");
+      }
+      let cleanTargetDocId: string | undefined;
+      if (hasTargetDocId) {
+        if (typeof targetDocId !== "string" || !targetDocId.trim() || targetDocId.trim().length > 128) {
+          throw new Error("Valid targetDocId is required.");
+        }
+        cleanTargetDocId = targetDocId.trim();
+      }
+      let cleanSlotId: string | undefined;
+      if (hasSlotId) {
+        if (typeof slotId !== "string" || !slotId.trim() || slotId.trim().length > 128 || !/^[a-zA-Z0-9._-]+$/.test(slotId.trim())) {
+          throw new Error("Valid slotId is required.");
+        }
+        cleanSlotId = slotId.trim();
+      }
+
+      const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
+      try {
+        return await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
+          targetDocId: cleanTargetDocId,
+          slotId: cleanSlotId,
+          reaudit: reaudit === undefined ? true : reaudit
+        });
+      } finally {
+        await staged.cleanup();
+      }
+    });
+
+    ipcMain.handle("workflow:get-session", async (event, appId: unknown) => {
+      this.validateSender(event);
+      if (typeof appId !== "string" || !appId.trim()) {
+        throw new Error("Valid appId is required.");
+      }
+      return await this.sidecarManager.getWorkflowSession(appId.trim());
     });
 
     // 2. Select Documents
@@ -133,7 +262,7 @@ export class IpcHandlerRegistry {
           }
         }
 
-        const scheme = typeof schemeId === "string" ? schemeId : "general_scholarship";
+        const scheme = typeof schemeId === "string" && schemeId.trim() ? schemeId.trim() : "generic.demo";
         const dateStr =
           typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/.test(asOf)
             ? asOf
@@ -182,7 +311,8 @@ export class IpcHandlerRegistry {
         const finalStatus = await this.sidecarManager.executeAudit(
           packet.workspaceDir,
           packetId,
-          packet.asOf
+          packet.asOf,
+          packet.schemeId
         );
 
         // Concurrency guard: check if the packet was cancelled in flight
@@ -254,13 +384,16 @@ export class IpcHandlerRegistry {
       async (event, options: unknown): Promise<ExportReportResult> => {
         this.validateSender(event);
 
-        if (!options || typeof options !== "object") {
+        if (!options || typeof options !== "object" || Array.isArray(options)) {
           throw new Error("Invalid export options.");
         }
 
         const { packetId, format } = options as ExportReportOptions;
-        if (typeof packetId !== "string") {
+        if (typeof packetId !== "string" || !packetId.trim()) {
           throw new Error("Invalid packetId.");
+        }
+        if (format !== "json" && format !== "markdown") {
+          throw new Error("Invalid export format. Expected 'json' or 'markdown'.");
         }
 
         const statusResponse = this.auditResults.get(packetId);
@@ -268,7 +401,7 @@ export class IpcHandlerRegistry {
           throw new Error("No completed audit result available to export.");
         }
 
-        const result: RedactedAuditResult = statusResponse.result;
+        const result: RedactedAuditResult = assertRedactedAuditResult(statusResponse.result);
         const extension = format === "markdown" ? "md" : "json";
 
         const focusedWindow = BrowserWindow.getFocusedWindow();
@@ -395,7 +528,7 @@ export class IpcHandlerRegistry {
       let desc = "Evaluated requirement";
       if (k === "FAIL" || k === "MISSING") desc = "Critical defect or missing document requiring resolution";
       else if (k === "WARN") desc = "Warning or soft advisory requiring attention";
-      else if (k === "REVIEW" || k === "MANUAL_REVIEW") desc = "Clerical review item; automated engine conservatively abstained";
+      else if (k === "REVIEW") desc = "Clerical review item; automated engine conservatively abstained";
       else if (k === "PASS") desc = "Fully verified against statutory rules";
       lines.push(`| **${k}** | ${v} | ${desc} |`);
     }
@@ -409,7 +542,7 @@ export class IpcHandlerRegistry {
           ? "✅"
           : finding.status === "WARN"
           ? "⚠️"
-          : finding.status === "REVIEW" || finding.status === "MANUAL_REVIEW"
+          : finding.status === "REVIEW"
           ? "🔍"
           : "❌";
 

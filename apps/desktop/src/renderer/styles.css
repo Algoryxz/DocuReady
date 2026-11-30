@@ -1672,3 +1672,316 @@ select:focus-visible,
   color: #ffffff;
   border-color: #4f46e5;
 }
+
+/* DocumentNav Keyboard Focus & Scheme Slot Checklist (A5) */
+.document-nav-panel .document-card:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+}
+
+.slot-checklist-section {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.slot-checklist {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.slot-item {
+  background-color: #ffffff;
+  border: 1px solid var(--border);
+  border-left: 4px solid #94a3b8;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slot-item-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.slot-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.badge-required {
+  background-color: #e0e7ff;
+  color: #3730a3;
+  flex-shrink: 0;
+}
+
+.badge-optional {
+  background-color: #f1f5f9;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.slot-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slot-state-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.slot-assigned-doc {
+  font-size: 0.72rem;
+  color: #334155;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot-reason {
+  font-size: 0.72rem;
+  color: #334155;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.slot-state-valid {
+  border-left-color: #15803d;
+}
+.slot-state-valid .slot-state-badge {
+  background-color: #dcfce7;
+  color: #166534;
+}
+
+.slot-state-missing {
+  border-left-color: #dc2626;
+  background-color: #fef2f2;
+}
+.slot-state-missing .slot-state-badge {
+  background-color: #fee2e2;
+  color: #991b1b;
+}
+
+.slot-state-optional_absent {
+  border-left-color: #94a3b8;
+  background-color: #f8fafc;
+}
+.slot-state-optional_absent .slot-state-badge {
+  background-color: #e2e8f0;
+  color: #334155;
+}
+
+.slot-state-mismatched {
+  border-left-color: #be123c;
+  background-color: #fff1f2;
+}
+.slot-state-mismatched .slot-state-badge {
+  background-color: #ffe4e6;
+  color: #9f1239;
+}
+
+.slot-state-uncertain {
+  border-left-color: #d97706;
+  background-color: #fffbeb;
+}
+.slot-state-uncertain .slot-state-badge {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+.slot-state-duplicate {
+  border-left-color: #ea580c;
+  background-color: #fff7ed;
+}
+.slot-state-duplicate .slot-state-badge {
+  background-color: #ffedd5;
+  color: #9a3412;
+}
+
+.slot-state-unsupported {
+  border-left-color: #7c3aed;
+  background-color: #f5f3ff;
+}
+.slot-state-unsupported .slot-state-badge {
+  background-color: #ede9fe;
+  color: #5b21b6;
+}
+
+/* A7 Phase 2: Document Replacement & Version History Panel */
+.replacement-panel {
+  margin: 10px 16px;
+  padding: 12px 14px;
+  background-color: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.replacement-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.replacement-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.replacement-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.badge-stale {
+  background-color: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.replacement-controls-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr 1fr;
+  gap: 12px;
+  align-items: end;
+}
+
+.replacement-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.replacement-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.replacement-candidate-name {
+  font-size: 0.76rem;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replacement-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--text-main);
+}
+
+.replacement-review-box {
+  font-size: 0.76rem;
+  padding: 6px 10px;
+  background-color: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+}
+
+.replacement-status-banner {
+  font-size: 0.78rem;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.replacement-status-banner.status-running {
+  background-color: #eff6ff;
+  border: 1px solid #93c5fd;
+}
+
+.replacement-status-banner.status-succeeded {
+  background-color: #ecfdf5;
+  border: 1px solid #6ee7b7;
+}
+
+.replacement-status-banner.status-failed {
+  background-color: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+}
+
+.replacement-subhead {
+  margin: 0 0 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.replacement-version-list,
+.replacement-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.replacement-version-item,
+.replacement-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background-color: #f8fafc;
+}
+
+.replacement-version-item.state-superseded {
+  opacity: 0.75;
+}
+
+.lifecycle-badge {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+
+.lifecycle-active {
+  background-color: #dcfce7;
+  color: #166534;
+}
+
+.lifecycle-superseded {
+  background-color: #e2e8f0;
+  color: #475569;
+}
+
+.replacement-panel :is(button, select, input):focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+}

@@ -93,12 +93,13 @@ export interface AuditProgress {
 export interface EvidenceProvenanceDTO {
   document_type: string;
   file_name: string;
-  page_number: number;
-  bounding_box: [number, number, number, number] | null;
+  page_number: number | null;
+  bounding_box: number[] | null;
   raw_snippet: string;
   extracted_field: string;
   extraction_method: string;
   ocr_confidence: number | null;
+  ocr_lang?: string;
 }
 
 export interface NormalizedEvidenceItem {
@@ -110,7 +111,7 @@ export interface NormalizedEvidenceItem {
   field: string;
   documentType: string;
   fileName: string;
-  pageNumber: number;
+  pageNumber: number | null;
   boundingBox: [number, number, number, number] | null;
   rawSnippet: string;
   extractedField: string;
@@ -123,27 +124,48 @@ export interface NormalizedEvidenceItem {
   statutoryReference?: string;
 }
 
+export type Readiness = "NOT_READY" | "NEEDS_CHECKS" | "NO_ISSUES_FOUND";
+
+export type CanonicalFindingStatus =
+  | "FAIL"
+  | "WARN"
+  | "REVIEW"
+  | "PASS"
+  | "MISSING"
+  | "NOT_APPLICABLE";
+
+export type FindingStatus = CanonicalFindingStatus;
+
+export type FindingSeverity =
+  | "FATAL"
+  | "CRITICAL"
+  | "REVIEW"
+  | "WARNING"
+  | "INFO";
+
+export type MatchGrade = "EXACT" | "COMPATIBLE" | "CONFLICT" | "AMBIGUOUS";
+
+export type SummaryCounts = Record<CanonicalFindingStatus, number>;
+
+export interface DemoSnapshotDisclaimer {
+  title: string;
+  body: string;
+}
+
 export interface RedactedFinding {
   rule_id: string;
   rule_name: string;
-  status: "PASS" | "FAIL" | "WARN" | "MANUAL_REVIEW" | "MISSING" | string;
-  severity: string;
+  status: CanonicalFindingStatus;
+  severity: FindingSeverity;
   penalty: number;
   field: string;
   documents_involved: string[];
-  message?: string;
-  evidence?: EvidenceProvenanceDTO[];
-  remediation?: string;
-  statutory_reference?: string;
-  reason_code?: string;
-  match_grade?: string;
-  evidence_details?: Array<{
-    field?: string;
-    document_type?: string;
-    page_number?: number;
-    bounding_box?: [number, number, number, number];
-    evidence_state?: string;
-  }>;
+  message: string;
+  evidence: EvidenceProvenanceDTO[];
+  remediation: string;
+  statutory_reference: string;
+  reason_code: string;
+  match_grade?: MatchGrade;
 }
 
 export interface DocumentFieldSummary {
@@ -161,17 +183,275 @@ export interface ExtractedDocumentSummary {
   fields: DocumentFieldSummary[];
 }
 
+export type SlotState =
+  | "VALID"
+  | "MISSING"
+  | "OPTIONAL_ABSENT"
+  | "MISMATCHED"
+  | "UNCERTAIN"
+  | "DUPLICATE"
+  | "UNSUPPORTED";
+
+export interface SlotStatusSummary {
+  slot_id: string;
+  display_name: string;
+  scheme_id: string;
+  required: boolean;
+  state: SlotState;
+  satisfied: boolean;
+  assigned_document: string | null;
+  detected_type: string | null;
+  duplicate_documents: string[];
+  reason_code: string | null;
+  reason: string;
+  needs_review: boolean;
+  action_required: boolean;
+}
+
 export interface RedactedAuditResult {
   packet_id: string;
   scheme_name: string;
   readiness_score: number;
-  overall_status: string;
+  overall_status: Readiness;
+  readiness: Readiness;
   findings: RedactedFinding[];
-  summary_counts: Record<string, number>;
+  summary_counts: SummaryCounts;
   execution_time_ms?: number;
   timestamp?: string;
   as_of?: string;
-  documents?: ExtractedDocumentSummary[];
+  demo_snapshot_disclaimer?: DemoSnapshotDisclaimer;
+  slot_statuses?: SlotStatusSummary[];
+}
+
+const VALID_READINESS = new Set<string>(["NOT_READY", "NEEDS_CHECKS", "NO_ISSUES_FOUND"]);
+const CANONICAL_STATUS_KEYS: CanonicalFindingStatus[] = [
+  "FAIL",
+  "WARN",
+  "REVIEW",
+  "PASS",
+  "MISSING",
+  "NOT_APPLICABLE"
+];
+const VALID_FINDING_STATUSES = new Set<string>(CANONICAL_STATUS_KEYS);
+const VALID_SEVERITIES = new Set<string>(["FATAL", "CRITICAL", "REVIEW", "WARNING", "INFO"]);
+const VALID_MATCH_GRADES = new Set<string>(["EXACT", "COMPATIBLE", "CONFLICT", "AMBIGUOUS"]);
+const VALID_SLOT_STATES = new Set<string>([
+  "VALID",
+  "MISSING",
+  "OPTIONAL_ABSENT",
+  "MISMATCHED",
+  "UNCERTAIN",
+  "DUPLICATE",
+  "UNSUPPORTED"
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isExplicitNullableString(value: unknown): boolean {
+  return value === null || typeof value === "string";
+}
+
+function isValidEvidenceProvenance(value: unknown): value is EvidenceProvenanceDTO {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  if (
+    typeof value.document_type !== "string" ||
+    typeof value.file_name !== "string" ||
+    typeof value.raw_snippet !== "string" ||
+    typeof value.extracted_field !== "string" ||
+    typeof value.extraction_method !== "string"
+  ) {
+    return false;
+  }
+  if (value.raw_snippet.length > 0 && value.raw_snippet !== "[REDACTED EVIDENCE SNIPPET]") {
+    return false;
+  }
+  if (
+    value.page_number !== null &&
+    (typeof value.page_number !== "number" || !Number.isFinite(value.page_number))
+  ) {
+    return false;
+  }
+  if (
+    value.bounding_box !== null &&
+    (!Array.isArray(value.bounding_box) ||
+      !value.bounding_box.every((n) => typeof n === "number" && Number.isFinite(n)))
+  ) {
+    return false;
+  }
+  if (
+    value.ocr_confidence !== null &&
+    (typeof value.ocr_confidence !== "number" || !Number.isFinite(value.ocr_confidence))
+  ) {
+    return false;
+  }
+  if (value.ocr_lang !== undefined && typeof value.ocr_lang !== "string") {
+    return false;
+  }
+  return true;
+}
+
+function isValidSlotStatusSummary(value: unknown): value is SlotStatusSummary {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  if (
+    typeof value.slot_id !== "string" ||
+    typeof value.display_name !== "string" ||
+    typeof value.scheme_id !== "string" ||
+    typeof value.required !== "boolean" ||
+    typeof value.state !== "string" ||
+    !VALID_SLOT_STATES.has(value.state) ||
+    typeof value.satisfied !== "boolean" ||
+    typeof value.reason !== "string" ||
+    typeof value.needs_review !== "boolean" ||
+    typeof value.action_required !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(value, "assigned_document") ||
+    !Object.prototype.hasOwnProperty.call(value, "detected_type") ||
+    !Object.prototype.hasOwnProperty.call(value, "duplicate_documents") ||
+    !Object.prototype.hasOwnProperty.call(value, "reason_code")
+  ) {
+    return false;
+  }
+  if (
+    !isExplicitNullableString(value.assigned_document) ||
+    !isExplicitNullableString(value.detected_type) ||
+    !isExplicitNullableString(value.reason_code)
+  ) {
+    return false;
+  }
+  if (!isStringArray(value.duplicate_documents)) {
+    return false;
+  }
+  return true;
+}
+
+export function isRedactedAuditResult(value: unknown): value is RedactedAuditResult {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  // Reject separate sidecar document summary collection or internal-only model fields
+  if (
+    Object.prototype.hasOwnProperty.call(value, "documents") ||
+    Object.prototype.hasOwnProperty.call(value, "pack_status") ||
+    Object.prototype.hasOwnProperty.call(value, "legacy_overall_status_snapshot") ||
+    Object.prototype.hasOwnProperty.call(value, "legacy_readiness_score_snapshot")
+  ) {
+    return false;
+  }
+  if (
+    typeof value.packet_id !== "string" ||
+    typeof value.scheme_name !== "string" ||
+    typeof value.readiness_score !== "number" ||
+    !Number.isFinite(value.readiness_score) ||
+    typeof value.overall_status !== "string" ||
+    !VALID_READINESS.has(value.overall_status) ||
+    typeof value.readiness !== "string" ||
+    !VALID_READINESS.has(value.readiness) ||
+    value.readiness !== value.overall_status ||
+    !Array.isArray(value.findings) ||
+    !isPlainObject(value.summary_counts)
+  ) {
+    return false;
+  }
+
+  if (Object.keys(value.summary_counts).length !== CANONICAL_STATUS_KEYS.length) {
+    return false;
+  }
+  for (const key of CANONICAL_STATUS_KEYS) {
+    const count = value.summary_counts[key];
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      return false;
+    }
+  }
+
+  if (
+    value.execution_time_ms !== undefined &&
+    (typeof value.execution_time_ms !== "number" || !Number.isFinite(value.execution_time_ms))
+  ) {
+    return false;
+  }
+  if (value.timestamp !== undefined && typeof value.timestamp !== "string") {
+    return false;
+  }
+  if (value.as_of !== undefined && typeof value.as_of !== "string") {
+    return false;
+  }
+  if (value.demo_snapshot_disclaimer !== undefined) {
+    if (
+      !isPlainObject(value.demo_snapshot_disclaimer) ||
+      typeof value.demo_snapshot_disclaimer.title !== "string" ||
+      typeof value.demo_snapshot_disclaimer.body !== "string"
+    ) {
+      return false;
+    }
+  }
+  if (value.slot_statuses !== undefined) {
+    if (
+      !Array.isArray(value.slot_statuses) ||
+      !value.slot_statuses.every(isValidSlotStatusSummary)
+    ) {
+      return false;
+    }
+  }
+
+  for (const finding of value.findings) {
+    if (!isPlainObject(finding)) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(finding, "legacy_status_snapshot") ||
+      Object.prototype.hasOwnProperty.call(finding, "legacy_penalty_snapshot")
+    ) {
+      return false;
+    }
+    if (
+      typeof finding.rule_id !== "string" ||
+      typeof finding.rule_name !== "string" ||
+      typeof finding.status !== "string" ||
+      !VALID_FINDING_STATUSES.has(finding.status) ||
+      typeof finding.severity !== "string" ||
+      !VALID_SEVERITIES.has(finding.severity) ||
+      typeof finding.penalty !== "number" ||
+      !Number.isFinite(finding.penalty) ||
+      typeof finding.field !== "string" ||
+      !isStringArray(finding.documents_involved) ||
+      typeof finding.message !== "string" ||
+      !Array.isArray(finding.evidence) ||
+      !finding.evidence.every(isValidEvidenceProvenance) ||
+      typeof finding.remediation !== "string" ||
+      typeof finding.statutory_reference !== "string" ||
+      typeof finding.reason_code !== "string"
+    ) {
+      return false;
+    }
+    if (
+      finding.match_grade !== undefined &&
+      (typeof finding.match_grade !== "string" || !VALID_MATCH_GRADES.has(finding.match_grade))
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function assertRedactedAuditResult(value: unknown): RedactedAuditResult {
+  if (!isRedactedAuditResult(value)) {
+    throw new Error("Invalid or unredacted audit result payload received at desktop boundary.");
+  }
+  return value;
 }
 
 export interface AuditStatusResponse {
@@ -203,10 +483,117 @@ export interface ClearSessionResult {
   cleanedWorkspaces: number;
 }
 
+export type WorkflowStage =
+  | "NO_APPLICATION"
+  | "APPLICATION_INITIALIZED"
+  | "SCHEME_SELECTED"
+  | "DOCUMENTS_BEING_ADDED"
+  | "READY_FOR_VALIDATION"
+  | "VALIDATED"
+  | "EXECUTING_SCHEME"
+  | "RESULTS_AVAILABLE"
+  | "REVIEW_REQUIRED"
+  | "RECOVERABLE_ERROR";
+
+export interface SchemeSlotInfo {
+  slot_id: string;
+  display_name: string;
+  required: boolean;
+  ocr_langs: string[];
+  supported_doc_type?: string | null;
+}
+
+export interface SchemeMetadata {
+  scheme_id: string;
+  version: string;
+  status: string;
+  display_name: string;
+  as_of_required: boolean;
+  slots: SchemeSlotInfo[];
+}
+
+export interface RejectedFileInfo {
+  file_name: string;
+  reason: string;
+}
+
+export interface UploadResult {
+  accepted: string[];
+  rejected: RejectedFileInfo[];
+}
+
+export type DocumentLifecycleState = "ACTIVE" | "SUPERSEDED";
+
+export interface DocumentVersionRecord {
+  doc_id: string;
+  file_name: string;
+  stored_name: string;
+  slot_id?: string | null;
+  requested_slot_id?: string | null;
+  assigned_slot_id?: string | null;
+  slot_assignment_status?: string | null;
+  version: number;
+  state: DocumentLifecycleState;
+  sha256: string;
+  size_bytes: number;
+  staged_at: string;
+  superseded_at?: string | null;
+  replaces_doc_id?: string | null;
+  replaced_by_doc_id?: string | null;
+  archived_path?: string | null;
+}
+
+export interface ReplacementEvent {
+  event_id: string;
+  slot_id?: string | null;
+  replaced_doc_id: string;
+  replacement_doc_id: string;
+  replaced_file_name: string;
+  replacement_file_name: string;
+  timestamp: string;
+  reaudited: boolean;
+}
+
+export interface ApplicantSessionState {
+  app_id: string;
+  scheme_id: string;
+  as_of: string;
+  stage: WorkflowStage;
+  scheme_metadata: SchemeMetadata;
+  staged_documents: string[];
+  documents?: DocumentVersionRecord[];
+  replacement_history?: ReplacementEvent[];
+  slot_statuses: SlotStatusSummary[];
+  audit_result?: RedactedAuditResult | null;
+  audit_stale?: boolean;
+  last_error?: string | null;
+}
+
+export interface ReplaceWorkflowDocumentOptions {
+  appId: string;
+  documentId: string;
+  targetDocId?: string;
+  slotId?: string;
+  reaudit?: boolean;
+}
+
+export interface WorkflowUploadResponse {
+  session: ApplicantSessionState;
+  upload: UploadResult;
+}
+
 export interface DocuReadyBridge {
   readonly platform: string;
   readonly version: string;
   getEngineHealth(): Promise<EngineHealth>;
+  listSchemes(): Promise<SchemeMetadata[]>;
+  startApplication(schemeId: string, asOf?: string): Promise<ApplicantSessionState>;
+  selectScheme(appId: string, schemeId: string): Promise<ApplicantSessionState>;
+  addWorkflowDocuments(appId: string, documentIds: string[]): Promise<WorkflowUploadResponse>;
+  validateWorkflowDocuments(appId: string): Promise<ApplicantSessionState>;
+  executeWorkflowScheme(appId: string): Promise<ApplicantSessionState>;
+  replaceWorkflowDocument(options: ReplaceWorkflowDocumentOptions): Promise<ApplicantSessionState>;
+  getWorkflowSession(appId: string): Promise<ApplicantSessionState>;
   selectDocuments(): Promise<DocumentDescriptor[]>;
   createPacket(options: CreatePacketOptions): Promise<PacketDescriptor>;
   startAudit(packetId: string): Promise<AuditStatusResponse>;

@@ -136,6 +136,77 @@ export class WorkspaceManager {
     return this.documents.get(id);
   }
 
+  public validateAppId(appId: string): string {
+    if (typeof appId !== "string" || !/^app-[a-f0-9]{12}$/.test(appId.trim())) {
+      throw new Error("Invalid application ID format.");
+    }
+    return appId.trim();
+  }
+
+  public async stageWorkflowDocuments(
+    appId: string,
+    documentIds: string[]
+  ): Promise<{ stagingDir: string; stagedPaths: string[]; cleanup: () => Promise<void> }> {
+    const cleanAppId = this.validateAppId(appId);
+    if (!Array.isArray(documentIds) || documentIds.length === 0) {
+      throw new Error("At least one document ID is required for staging.");
+    }
+
+    await fs.mkdir(this.workspaceRoot, { recursive: true });
+    const realRoot = await fs.realpath(this.workspaceRoot);
+    const stagingDirName = `wf-stage-${cleanAppId}-${crypto.randomUUID().slice(0, 8)}`;
+    const stagingDir = path.join(realRoot, stagingDirName);
+    await fs.mkdir(stagingDir, { recursive: true });
+    const realStagingDir = await fs.realpath(stagingDir);
+
+    const stagedPaths: string[] = [];
+    const seenNames = new Set<string>();
+
+    try {
+      for (const docId of documentIds) {
+        const doc = this.documents.get(docId);
+        if (!doc) {
+          throw new Error(`Document ID '${docId}' was not found in the current session.`);
+        }
+
+        const resolvedSource = await fs.realpath(doc.originalPath);
+        const sizeCheck = await validateFileSize(resolvedSource);
+        if (!sizeCheck.valid) {
+          throw new Error(`File '${doc.name}' exceeds size limit or is empty.`);
+        }
+        const sigCheck = await validateFileSignature(resolvedSource);
+        if (!sigCheck.valid) {
+          throw new Error(`File '${doc.name}' has an invalid signature or unsupported format.`);
+        }
+
+        let filename = doc.name;
+        if (seenNames.has(filename)) {
+          const ext = path.extname(doc.name);
+          const base = path.basename(doc.name, ext);
+          filename = `${base}_${doc.id}${ext}`;
+        }
+        seenNames.add(filename);
+
+        const destPath = path.resolve(realStagingDir, filename);
+        if (!destPath.startsWith(realStagingDir + path.sep)) {
+          throw new Error("Directory traversal detected in staged filename.");
+        }
+
+        await fs.copyFile(resolvedSource, destPath);
+        stagedPaths.push(destPath);
+      }
+    } catch (err) {
+      await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+
+    const cleanup = async (): Promise<void> => {
+      await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
+    };
+
+    return { stagingDir: realStagingDir, stagedPaths, cleanup };
+  }
+
   public async getDocumentContent(documentIdOrName: string): Promise<Buffer | null> {
     if (!documentIdOrName || typeof documentIdOrName !== "string") {
       return null;
