@@ -111,7 +111,23 @@ test("A6 Preload API and Electron IPC handlers enforce sender, argument validati
     executeWorkflowScheme: async (appId: string) => ({
       app_id: appId,
       stage: "REVIEW_REQUIRED",
-      audit_result: { overall_status: "NEEDS_CHECKS", readiness_score: 70 }
+      audit_result: {
+        packet_id: appId,
+        scheme_name: "Generic Demo Scheme",
+        readiness_score: 70,
+        overall_status: "NEEDS_CHECKS",
+        readiness: "NEEDS_CHECKS",
+        findings: [],
+        summary_counts: {
+          FAIL: 0,
+          WARN: 0,
+          REVIEW: 1,
+          PASS: 0,
+          MISSING: 0,
+          NOT_APPLICABLE: 0,
+        },
+        slot_statuses: [],
+      },
     }),
     getWorkflowSession: async (appId: string) => ({
       app_id: appId,

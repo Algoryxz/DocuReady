@@ -38,11 +38,17 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
     return await ipcRenderer.invoke("workflow:add-documents", { appId, documentIds });
   },
 
-  async validateWorkflowDocuments(appId: string) {
+  async validateWorkflowDocuments(appId: string, asOf?: string) {
+    if (asOf !== undefined) {
+      return await ipcRenderer.invoke("workflow:validate", { appId, asOf });
+    }
     return await ipcRenderer.invoke("workflow:validate", appId);
   },
 
-  async executeWorkflowScheme(appId: string) {
+  async executeWorkflowScheme(appId: string, asOf?: string) {
+    if (asOf !== undefined) {
+      return await ipcRenderer.invoke("workflow:execute", { appId, asOf });
+    }
     return await ipcRenderer.invoke("workflow:execute", appId);
   },
 

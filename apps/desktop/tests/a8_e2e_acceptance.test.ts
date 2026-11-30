@@ -72,9 +72,14 @@ await import("../src/preload.ts");
 test("A8 E2E Acceptance: full lifecycle, replacement, malformed RPC rejection, and redacted export", async () => {
   const synthConflict = path.join(repoRoot, "synthetic_data", "pkt_03_dob_conflict");
   const synthClean = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
-  if (!existsSync.existsSync(synthConflict) || !existsSync.existsSync(synthClean)) {
-    return;
-  }
+  assert.ok(
+    existsSync.existsSync(synthConflict),
+    `Expected synthetic fixture directory to exist: ${synthConflict}`
+  );
+  assert.ok(
+    existsSync.existsSync(synthClean),
+    `Expected synthetic fixture directory to exist: ${synthClean}`
+  );
 
   const bridge = exposedApis.get("docureadyDesktop");
   assert.ok(bridge);

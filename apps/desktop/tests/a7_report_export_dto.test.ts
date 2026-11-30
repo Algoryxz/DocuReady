@@ -500,3 +500,75 @@ test("Cross-layer: Python sidecar audit_packet produces valid RedactedAuditResul
     else process.env.PYTHONPATH = prevPythonPath;
   }
 });
+
+test("Workflow IPC: app-* supports asOf propagation, audit:cancel, and report:export", async () => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-ipc-"));
+  const workspace = new WorkspaceManager(tmpWs);
+  await workspace.initialize();
+
+  const appId = "app-0123456789ab";
+  const validResult = makeValidRedactedResult();
+  validResult.packet_id = appId;
+
+  let capturedAsOf: string | undefined;
+  let cancelledId: string | undefined;
+  const stubSidecar = {
+    on: () => {},
+    executeWorkflowScheme: async (_id: string, asOf?: string) => {
+      capturedAsOf = asOf;
+      return {
+        app_id: appId,
+        scheme_id: "generic.demo",
+        state: "RESULTS_AVAILABLE",
+        staged_documents: [],
+        slot_statuses: validResult.slot_statuses,
+        audit_result: validResult,
+        audit_stale: false,
+        replacement_history: [],
+        created_at: "2026-11-30T00:00:00Z",
+        updated_at: "2026-11-30T00:00:00Z",
+      };
+    },
+    cancelAudit: async (id: string) => {
+      cancelledId = id;
+      return true;
+    },
+  };
+
+  ipcHandlers.clear();
+  const registry = new IpcHandlerRegistry(
+    workspace,
+    stubSidecar as unknown as ConstructorParameters<typeof IpcHandlerRegistry>[1],
+    true,
+    "http://localhost:5173"
+  );
+  registry.registerAll();
+
+  const validEvent = { senderFrame: { url: "http://localhost:5173/" } };
+
+  try {
+    const execHandler = ipcHandlers.get("workflow:execute")!;
+    const cancelHandler = ipcHandlers.get("audit:cancel")!;
+    const exportHandler = ipcHandlers.get("report:export")!;
+
+    await execHandler(validEvent, { appId, asOf: "2026-11-13" });
+    assert.strictEqual(capturedAsOf, "2026-11-13");
+
+    const jsonOut = path.join(tmpWs, "wf-out.json");
+    nextSaveDialogResult = { canceled: false, filePath: jsonOut };
+    const expRes = (await exportHandler(validEvent, {
+      packetId: appId,
+      format: "json",
+    })) as { ok: boolean };
+    assert.strictEqual(expRes.ok, true);
+    const parsed = JSON.parse(await fs.readFile(jsonOut, "utf-8"));
+    assert.strictEqual(isRedactedAuditResult(parsed), true);
+
+    const cancelOk = await cancelHandler(validEvent, appId);
+    assert.strictEqual(cancelOk, true);
+    assert.strictEqual(cancelledId, appId);
+  } finally {
+    await workspace.clearAll();
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  }
+});

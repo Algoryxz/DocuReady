@@ -48,7 +48,12 @@ const finding: RedactedFinding = {
   severity: "INFO",
   penalty: 0,
   field: "APPLICANT_NAME",
-  documents_involved: ["application_form.pdf"]
+  documents_involved: ["application_form.pdf"],
+  message: "Applicant name matches across application form.",
+  evidence: [],
+  remediation: "No action required.",
+  statutory_reference: "Rule 1.1",
+  reason_code: "MATCH_PASS",
 };
 
 function makeEvidence(pageNumber: number | null): NormalizedEvidenceItem {

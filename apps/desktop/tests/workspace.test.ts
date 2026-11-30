@@ -147,3 +147,34 @@ test("WorkspaceManager.stageWorkflowDocuments stages outside user files safely a
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("WorkspaceManager.stageWorkflowDocuments prevents case-only Windows filename collisions", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-case-"));
+  const userDocsDir = path.join(tmpRoot, "user_desktop");
+  const wsRoot = path.join(tmpRoot, "managed_ws");
+  const subDir = path.join(userDocsDir, "sub");
+  await fs.mkdir(subDir, { recursive: true });
+
+  const manager = new WorkspaceManager(wsRoot);
+  await manager.initialize();
+
+  const fileA = path.join(userDocsDir, "Income_Cert.pdf");
+  const fileB = path.join(subDir, "income_cert.PDF");
+  await fs.writeFile(fileA, Buffer.from("%PDF-1.4 A"));
+  await fs.writeFile(fileB, Buffer.from("%PDF-1.4 B"));
+
+  try {
+    const d1 = await manager.registerDocument(fileA);
+    const d2 = await manager.registerDocument(fileB);
+    assert.ok(d1 && d2);
+    const staged = await manager.stageWorkflowDocuments("app-0123456789ab", [d1.id, d2.id]);
+    assert.strictEqual(staged.stagedPaths.length, 2);
+    assert.notStrictEqual(
+      path.basename(staged.stagedPaths[0]).toLowerCase(),
+      path.basename(staged.stagedPaths[1]).toLowerCase()
+    );
+    await staged.cleanup();
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

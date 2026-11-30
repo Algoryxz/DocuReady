@@ -590,8 +590,8 @@ export interface DocuReadyBridge {
   startApplication(schemeId: string, asOf?: string): Promise<ApplicantSessionState>;
   selectScheme(appId: string, schemeId: string): Promise<ApplicantSessionState>;
   addWorkflowDocuments(appId: string, documentIds: string[]): Promise<WorkflowUploadResponse>;
-  validateWorkflowDocuments(appId: string): Promise<ApplicantSessionState>;
-  executeWorkflowScheme(appId: string): Promise<ApplicantSessionState>;
+  validateWorkflowDocuments(appId: string, asOf?: string): Promise<ApplicantSessionState>;
+  executeWorkflowScheme(appId: string, asOf?: string): Promise<ApplicantSessionState>;
   replaceWorkflowDocument(options: ReplaceWorkflowDocumentOptions): Promise<ApplicantSessionState>;
   getWorkflowSession(appId: string): Promise<ApplicantSessionState>;
   selectDocuments(): Promise<DocumentDescriptor[]>;

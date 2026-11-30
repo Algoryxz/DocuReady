@@ -488,10 +488,10 @@ export class SidecarManager extends EventEmitter {
     return response.result;
   }
 
-  public async validateWorkflowDocuments(appId: string): Promise<unknown> {
+  public async validateWorkflowDocuments(appId: string, asOf?: string): Promise<unknown> {
     const response = await this.sendRequest(
       "workflow_validate",
-      { app_id: appId },
+      { app_id: appId, ...(asOf ? { as_of: asOf } : {}) },
       60000
     );
     if (!response.ok || !response.result?.session) {
@@ -500,10 +500,10 @@ export class SidecarManager extends EventEmitter {
     return this.validateWorkflowSession(response.result.session);
   }
 
-  public async executeWorkflowScheme(appId: string): Promise<unknown> {
+  public async executeWorkflowScheme(appId: string, asOf?: string): Promise<unknown> {
     const response = await this.sendRequest(
       "workflow_execute",
-      { app_id: appId },
+      { app_id: appId, ...(asOf ? { as_of: asOf } : {}) },
       120000
     );
     if (!response.ok || !response.result?.session) {

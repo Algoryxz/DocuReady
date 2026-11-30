@@ -180,12 +180,12 @@ export class WorkspaceManager {
         }
 
         let filename = doc.name;
-        if (seenNames.has(filename)) {
+        if (seenNames.has(filename.toLowerCase())) {
           const ext = path.extname(doc.name);
           const base = path.basename(doc.name, ext);
           filename = `${base}_${doc.id}${ext}`;
         }
-        seenNames.add(filename);
+        seenNames.add(filename.toLowerCase());
 
         const destPath = path.resolve(realStagingDir, filename);
         if (!destPath.startsWith(realStagingDir + path.sep)) {

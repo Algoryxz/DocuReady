@@ -264,7 +264,7 @@ function App(): React.JSX.Element {
 
       // Execute via backend ApplicantWorkflowManager when session is active
       if (appSession) {
-        const executed = await window.docureadyDesktop.executeWorkflowScheme(appSession.app_id);
+        const executed = await window.docureadyDesktop.executeWorkflowScheme(appSession.app_id, asOfDate);
         setAppSession(executed);
         setWorkflowStage(executed.stage);
         if (executed.audit_result) {
@@ -323,7 +323,7 @@ function App(): React.JSX.Element {
     if (!appSession || auditStatus === "running") return;
     try {
       setErrorMessage(null);
-      const validated = await window.docureadyDesktop.validateWorkflowDocuments(appSession.app_id);
+      const validated = await window.docureadyDesktop.validateWorkflowDocuments(appSession.app_id, asOfDate);
       setAppSession(validated);
       setWorkflowStage(validated.stage);
     } catch (err) {
@@ -461,22 +461,25 @@ function App(): React.JSX.Element {
   };
 
   const handleCancelAudit = async () => {
-    if (!currentPacket) return;
+    const targetId = currentPacket?.packetId || appSession?.app_id;
+    if (!targetId) return;
     try {
-      await window.docureadyDesktop.cancelAudit(currentPacket.packetId);
+      await window.docureadyDesktop.cancelAudit(targetId);
       setAuditStatus("cancelled");
       setProgress(null);
+      setWorkflowStage("READY_FOR_VALIDATION");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleExport = async (format: "json" | "markdown") => {
-    if (!currentPacket) return;
+    const targetId = currentPacket?.packetId || appSession?.app_id;
+    if (!targetId || !auditResult || appSession?.audit_stale) return;
     try {
       setExportMessage(null);
       const res = await window.docureadyDesktop.exportReport({
-        packetId: currentPacket.packetId,
+        packetId: targetId,
         format
       });
       if (res.ok && res.filePath) {
@@ -537,6 +540,8 @@ function App(): React.JSX.Element {
 
     if (evidence.pageNumber !== null && evidence.pageNumber > 0) {
       setTargetPage(evidence.pageNumber);
+    } else {
+      setTargetPage(1);
     }
   };
 
@@ -561,6 +566,8 @@ function App(): React.JSX.Element {
       }
       if (firstEv.pageNumber !== null && firstEv.pageNumber > 0) {
         setTargetPage(firstEv.pageNumber);
+      } else {
+        setTargetPage(1);
       }
     } else {
       // If unlocated (missing doc or absent field), switch to the involved document if staged
@@ -577,6 +584,7 @@ function App(): React.JSX.Element {
         }
       }
       setSelectedEvidenceId(null);
+      setTargetPage(1);
     }
 
     const element = document.getElementById(`finding-${ruleId}`);

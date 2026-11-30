@@ -84,6 +84,7 @@ export class IpcHandlerRegistry {
       if (typeof appId !== "string" || !appId.trim() || typeof schemeId !== "string" || !schemeId.trim()) {
         throw new Error("appId and schemeId are required.");
       }
+      this.auditResults.delete(appId.trim());
       return await this.sidecarManager.selectScheme(appId.trim(), schemeId.trim());
     });
 
@@ -96,6 +97,7 @@ export class IpcHandlerRegistry {
       if (typeof appId !== "string" || !appId.trim() || !Array.isArray(documentIds) || documentIds.length === 0) {
         throw new Error("appId and non-empty documentIds are required.");
       }
+      this.auditResults.delete(appId.trim());
       const staged = await this.workspaceManager.stageWorkflowDocuments(appId.trim(), documentIds);
       try {
         return await this.sidecarManager.addWorkflowDocuments(appId.trim(), staged.stagedPaths);
@@ -104,20 +106,49 @@ export class IpcHandlerRegistry {
       }
     });
 
-    ipcMain.handle("workflow:validate", async (event, appId: unknown) => {
+    ipcMain.handle("workflow:validate", async (event, arg: unknown) => {
       this.validateSender(event);
+      const { appId, asOf } =
+        typeof arg === "string"
+          ? { appId: arg, asOf: undefined }
+          : (arg as { appId?: unknown; asOf?: unknown }) || {};
       if (typeof appId !== "string" || !appId.trim()) {
         throw new Error("Valid appId is required.");
       }
-      return await this.sidecarManager.validateWorkflowDocuments(appId.trim());
+      if (asOf !== undefined && (typeof asOf !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(asOf))) {
+        throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
+      }
+      return await this.sidecarManager.validateWorkflowDocuments(appId.trim(), asOf);
     });
 
-    ipcMain.handle("workflow:execute", async (event, appId: unknown) => {
+    ipcMain.handle("workflow:execute", async (event, arg: unknown) => {
       this.validateSender(event);
+      const { appId, asOf } =
+        typeof arg === "string"
+          ? { appId: arg, asOf: undefined }
+          : (arg as { appId?: unknown; asOf?: unknown }) || {};
       if (typeof appId !== "string" || !appId.trim()) {
         throw new Error("Valid appId is required.");
       }
-      return await this.sidecarManager.executeWorkflowScheme(appId.trim());
+      if (asOf !== undefined && (typeof asOf !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(asOf))) {
+        throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
+      }
+      const cleanAppId = appId.trim();
+      const session = (await this.sidecarManager.executeWorkflowScheme(cleanAppId, asOf)) as {
+        audit_result?: unknown;
+      };
+      if (session?.audit_result != null) {
+        const validated = assertRedactedAuditResult(session.audit_result);
+        this.auditResults.set(cleanAppId, {
+          jobId: `job-${cleanAppId}`,
+          packetId: cleanAppId,
+          status: "completed",
+          result: validated
+        });
+      } else {
+        this.auditResults.delete(cleanAppId);
+      }
+      return session;
     });
 
     ipcMain.handle("workflow:replace-document", async (event, options: unknown) => {
@@ -166,11 +197,23 @@ export class IpcHandlerRegistry {
 
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
       try {
-        return await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
+        const session = (await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
           targetDocId: cleanTargetDocId,
           slotId: cleanSlotId,
           reaudit: reaudit === undefined ? true : reaudit
-        });
+        })) as { audit_result?: unknown };
+        if (session?.audit_result != null) {
+          const validated = assertRedactedAuditResult(session.audit_result);
+          this.auditResults.set(cleanAppId, {
+            jobId: `job-${cleanAppId}`,
+            packetId: cleanAppId,
+            status: "completed",
+            result: validated
+          });
+        } else {
+          this.auditResults.delete(cleanAppId);
+        }
+        return session;
       } finally {
         await staged.cleanup();
       }
@@ -332,15 +375,19 @@ export class IpcHandlerRegistry {
       async (event, packetId: unknown): Promise<AuditStatusResponse> => {
         this.validateSender(event);
 
-        if (typeof packetId !== "string" || !packetId.startsWith("pkt-")) {
+        if (
+          typeof packetId !== "string" ||
+          (!packetId.startsWith("pkt-") && !packetId.startsWith("app-"))
+        ) {
           throw new Error("Invalid packetId parameter.");
         }
 
         const cancelledStatus = await this.sidecarManager.cancelAudit(packetId);
         this.auditResults.set(packetId, cancelledStatus);
 
-        // Clean staged workspace for this packet
-        await this.workspaceManager.cleanPacket(packetId);
+        if (packetId.startsWith("pkt-")) {
+          await this.workspaceManager.cleanPacket(packetId);
+        }
 
         return cancelledStatus;
       }
