@@ -72,17 +72,30 @@ def _is_indic_char(ch: str) -> bool:
 
 
 def _script_set(text: str) -> set[str]:
-    """Identifies the coarse script families present in a normalized name string."""
+    """Identifies the script families present in a normalized name string."""
     scripts: set[str] = set()
     for ch in text:
+        cp = ord(ch)
         if "A" <= ch <= "Z":
             scripts.add("LATIN")
-        elif 0x0900 <= ord(ch) <= 0x097F:
+        elif 0x0900 <= cp <= 0x097F:
             scripts.add("DEVANAGARI")
-        elif 0x0B00 <= ord(ch) <= 0x0B7F:
+        elif 0x0980 <= cp <= 0x09FF:
+            scripts.add("BENGALI")
+        elif 0x0A00 <= cp <= 0x0A7F:
+            scripts.add("GURMUKHI")
+        elif 0x0A80 <= cp <= 0x0AFF:
+            scripts.add("GUJARATI")
+        elif 0x0B00 <= cp <= 0x0B7F:
             scripts.add("ODIA")
-        elif _is_indic_char(ch):
-            scripts.add("INDIC_OTHER")
+        elif 0x0B80 <= cp <= 0x0BFF:
+            scripts.add("TAMIL")
+        elif 0x0C00 <= cp <= 0x0C7F:
+            scripts.add("TELUGU")
+        elif 0x0C80 <= cp <= 0x0CFF:
+            scripts.add("KANNADA")
+        elif 0x0D00 <= cp <= 0x0D7F:
+            scripts.add("MALAYALAM")
     return scripts
 
 
@@ -93,6 +106,9 @@ def normalize_name(s: Optional[str]) -> str:
     nfc = unicodedata.normalize("NFC", s)
     out_chars: List[str] = []
     for ch in nfc:
+        if ch in ("\u200c", "\u200d"):
+            # Zero-width joiners/non-joiners inside Indic words should not split tokens
+            continue
         if _is_indic_char(ch):
             cat = unicodedata.category(ch)
             if cat.startswith(("L", "M")):

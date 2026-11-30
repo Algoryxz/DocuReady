@@ -224,7 +224,7 @@ def main():
         if args.legacy_validator:
             pipeline = AuditPipeline(use_legacy_validator=True)
         elif loaded_pack is not None:
-            pipeline = AuditPipeline(pack=loaded_pack)
+            pipeline = AuditPipeline(pack_dir=ocr_pack_path)
         else:
             pipeline = AuditPipeline()
         packet_path = Path(args.packet_dir).resolve()

@@ -163,6 +163,27 @@ def redact_text_pii(text: str) -> str:
     return text
 
 
+_CANONICAL_EVIDENCE_STEMS = frozenset({
+    "income_cert",
+    "caste_cert",
+    "residence_cert",
+    "marksheet",
+    "bank_passbook",
+    "application_form",
+    "aadhaar",
+})
+_CANONICAL_EVIDENCE_EXTS = frozenset({".pdf", ".png", ".jpg", ".jpeg"})
+
+
+def _redact_evidence_filename(raw_name: str) -> str:
+    """Preserve exact canonical slot filenames while redacting arbitrary applicant filenames."""
+    base = os.path.basename(raw_name)
+    stem, ext = os.path.splitext(base.lower())
+    if stem in _CANONICAL_EVIDENCE_STEMS and ext in _CANONICAL_EVIDENCE_EXTS:
+        return base
+    return "[REDACTED DOCUMENT]"
+
+
 def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
     """Produces a privacy-redacted copy of an AuditResult dictionary."""
     redacted = json.loads(json.dumps(result_dict))
@@ -179,7 +200,19 @@ def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
             if "raw_snippet" in ev and ev["raw_snippet"]:
                 ev["raw_snippet"] = "[REDACTED EVIDENCE SNIPPET]"
             if "file_name" in ev and ev["file_name"]:
-                ev["file_name"] = redact_text_pii(os.path.basename(ev["file_name"]))
+                ev["file_name"] = _redact_evidence_filename(ev["file_name"])
+
+    for slot in redacted.get("slot_statuses", []):
+        if isinstance(slot, dict):
+            if slot.get("assigned_document"):
+                slot["assigned_document"] = "[REDACTED DOCUMENT]"
+            dups = slot.get("duplicate_documents")
+            if isinstance(dups, list) and dups:
+                slot["duplicate_documents"] = [
+                    f"[REDACTED DOCUMENT {idx}]" for idx, _ in enumerate(dups, 1)
+                ]
+            if slot.get("reason"):
+                slot["reason"] = redact_text_pii(slot["reason"])
 
     # If extracted documents or fields are in the payload, redact field values
     if "documents" in redacted and isinstance(redacted["documents"], dict):

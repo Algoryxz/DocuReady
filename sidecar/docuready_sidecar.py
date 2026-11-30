@@ -176,6 +176,8 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         }
 
     if method == "shutdown":
+        if "_WORKFLOW_MANAGER" in globals() and _WORKFLOW_MANAGER is not None:
+            _WORKFLOW_MANAGER.cleanup_owned_workspace()
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,
@@ -363,7 +365,10 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         }
 
     if method == "workflow_validate":
-        state = _get_workflow_manager().validate_documents(app_id=params.get("app_id", ""))
+        state = _get_workflow_manager().validate_documents(
+            app_id=params.get("app_id", ""),
+            as_of=params.get("as_of"),
+        )
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,
@@ -372,7 +377,10 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         }
 
     if method == "workflow_execute":
-        state = _get_workflow_manager().execute_scheme(app_id=params.get("app_id", ""))
+        state = _get_workflow_manager().execute_scheme(
+            app_id=params.get("app_id", ""),
+            as_of=params.get("as_of"),
+        )
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,

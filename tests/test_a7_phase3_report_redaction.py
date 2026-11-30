@@ -143,3 +143,50 @@ def test_explicit_unredacted_opt_out_and_idempotency_and_immutability(tmp_path: 
     assert "demo_snapshot_disclaimer" in pub
     assert "pack_status" not in pub
     assert "legacy_overall_status_snapshot" not in pub
+
+
+def test_redact_audit_result_masks_slot_and_evidence_filenames(tmp_path: Path):
+    from docuready.domain.enums import SlotState
+    from docuready.domain.models import SlotStatusSummary
+
+    result = _build_sample_audit_result()
+    result.findings[0].evidence[0].file_name = "Smruti_Nayak_234567890123_aadhaar.pdf"
+    result.slot_statuses = [
+        SlotStatusSummary(
+            slot_id="aadhaar_card",
+            display_name="Aadhaar Card",
+            scheme_id="generic.demo",
+            required=True,
+            state=SlotState.DUPLICATE,
+            satisfied=False,
+            assigned_document="Smruti_Nayak_aadhaar_front.pdf",
+            detected_type="AADHAAR",
+            duplicate_documents=[
+                "Smruti_Nayak_aadhaar_front.pdf",
+                "Ramesh_Nayak_aadhaar_9876543210.pdf",
+            ],
+            reason_code="DUPLICATE",
+            reason="Multiple uploads found for Aadhaar Card.",
+            needs_review=True,
+            action_required=True,
+        )
+    ]
+
+    json_path = tmp_path / "slot_redacted.json"
+    export_audit_report_json(result, str(json_path), redact=True)
+    raw_json = json_path.read_text(encoding="utf-8")
+    for sensitive in (
+        "Smruti_Nayak",
+        "Ramesh_Nayak",
+        "234567890123",
+        "9876543210",
+        "aadhaar_front",
+    ):
+        assert sensitive not in raw_json
+
+    data = json.loads(raw_json)
+    assert data["findings"][0]["evidence"][0]["file_name"] == "[REDACTED DOCUMENT]"
+    slot = data["slot_statuses"][0]
+    assert slot["assigned_document"] == "[REDACTED DOCUMENT]"
+    assert slot["duplicate_documents"] == ["[REDACTED DOCUMENT 1]", "[REDACTED DOCUMENT 2]"]
+    assert slot["state"] == "DUPLICATE"

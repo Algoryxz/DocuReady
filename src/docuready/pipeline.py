@@ -29,7 +29,13 @@ def _resolve_default_pack_dir() -> Path:
         meipass_pack = Path(sys._MEIPASS) / "packs" / "generic.demo"
         if meipass_pack.is_dir():
             return meipass_pack
-    return Path(__file__).resolve().parents[2] / "packs" / "generic.demo"
+    repo_pack = Path(__file__).resolve().parents[2] / "packs" / "generic.demo"
+    if repo_pack.is_dir():
+        return repo_pack
+    bundled_pack = Path(__file__).resolve().parent / "_bundled_packs" / "generic.demo"
+    if bundled_pack.is_dir():
+        return bundled_pack
+    return repo_pack
 
 
 _DEFAULT_PACK_DIR = _resolve_default_pack_dir()
@@ -74,6 +80,7 @@ class AuditPipeline:
         self.as_of = effective_as_of
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
+        self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
 
         if use_legacy_validator or scheme_config is not None:
             if not use_legacy_validator and scheme_config is not None:
@@ -142,7 +149,7 @@ class AuditPipeline:
         if os.path.exists(packet_dir):
             for file_name in sorted(os.listdir(packet_dir)):
                 stem, ext = os.path.splitext(file_name.lower())
-                if ext in (".pdf", ".png", ".jpg"):
+                if ext in (".pdf", ".png", ".jpg", ".jpeg"):
                     file_path = os.path.join(packet_dir, file_name)
                     expected_type = stem_mapping.get(stem)
                     slot_langs = get_slot_ocr_langs(self.pack, expected_type)
@@ -158,6 +165,7 @@ class AuditPipeline:
         logger.info("Extracted %d documents for packet %s", len(extracted_docs), pid)
         generation_ts = datetime.now().isoformat()
         duplicate_slots = {k: v for k, v in slot_files.items() if len(v) > 1}
+        self._last_duplicate_slots[pid] = duplicate_slots
         if self.execution_mode == "pack" and self.engine is not None:
             audit_result = self.engine.validate_packet(
                 pid,
@@ -189,6 +197,7 @@ class AuditPipeline:
         packet_id: str = "REPLACED_PACKET",
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
+        duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
     ) -> Tuple_Audit:
         """
         Replaces a specific document in current_docs with replacement_file_path and reruns the audit.
@@ -206,10 +215,23 @@ class AuditPipeline:
         )
         new_docs[doc_type] = new_doc
 
+        effective_duplicates = duplicate_slots
+        if effective_duplicates is None:
+            effective_duplicates = self._last_duplicate_slots.get(packet_id)
+
         generation_ts = datetime.now().isoformat()
-        audit_result = self.validator.validate_packet(
-            packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
-        )
+        if self.execution_mode == "pack" and self.engine is not None:
+            audit_result = self.engine.validate_packet(
+                packet_id,
+                new_docs,
+                as_of=effective_as_of,
+                timestamp=generation_ts,
+                duplicate_slots=effective_duplicates or None,
+            )
+        else:
+            audit_result = self.validator.validate_packet(
+                packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
+            )
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
 

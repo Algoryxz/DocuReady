@@ -28,9 +28,12 @@ from pydantic import BaseModel, Field
 from docuready.domain.enums import DocumentLifecycleState, Readiness, SlotState, Status
 from docuready.domain.models import DOC_TYPE_LABELS, DocumentType, SlotStatusSummary
 from docuready.pipeline import AuditPipeline
-from docuready.report.redact import redact_audit_result_dict
-from docuready.rules.loader import load_pack
+from docuready.report.redact import get_safe_logger, redact_audit_result_dict
+from docuready.rules.loader import PackLoadError, load_pack
 from docuready.rules.primitives import resolve_doc_type
+
+
+logger = get_safe_logger("docuready.workflow")
 
 
 def _resolve_default_packs_root() -> Path:
@@ -38,7 +41,13 @@ def _resolve_default_packs_root() -> Path:
         meipass_packs = Path(sys._MEIPASS) / "packs"
         if meipass_packs.is_dir():
             return meipass_packs
-    return Path(__file__).resolve().parents[2] / "packs"
+    repo_packs = Path(__file__).resolve().parents[2] / "packs"
+    if repo_packs.is_dir():
+        return repo_packs
+    bundled_packs = Path(__file__).resolve().parent / "_bundled_packs"
+    if bundled_packs.is_dir():
+        return bundled_packs
+    return repo_packs
 
 
 _DEFAULT_PACKS_ROOT = _resolve_default_packs_root()
@@ -192,7 +201,10 @@ def list_available_schemes(packs_root: Optional[Path] = None) -> List[SchemeMeta
     schemes: List[SchemeMetadata] = []
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         if entry.is_dir() and (entry / "pack.yaml").is_file():
-            schemes.append(get_scheme_metadata(entry.name, packs_root=root))
+            try:
+                schemes.append(get_scheme_metadata(entry.name, packs_root=root))
+            except (PackLoadError, ValueError, OSError) as exc:
+                logger.warning("Skipping incomplete or invalid pack '%s': %s", entry.name, exc)
     return schemes
 
 
@@ -310,9 +322,23 @@ class ApplicantWorkflowManager:
 
     def __init__(self, base_workspace: Optional[Path] = None, packs_root: Optional[Path] = None):
         self.packs_root = (packs_root or _DEFAULT_PACKS_ROOT).resolve()
-        self.base_workspace = Path(base_workspace) if base_workspace else Path(tempfile.mkdtemp(prefix="docuready-wf-"))
+        self._owns_base_workspace = base_workspace is None
+        self.base_workspace = (
+            Path(base_workspace)
+            if base_workspace is not None
+            else Path(tempfile.mkdtemp(prefix="docuready-wf-"))
+        )
         self.base_workspace.mkdir(parents=True, exist_ok=True)
         self._sessions: Dict[str, _SessionRecord] = {}
+
+    def cleanup_owned_workspace(self) -> bool:
+        """Remove internal mkdtemp workspace on orderly shutdown; never delete caller-owned paths."""
+        self._sessions.clear()
+        if not self._owns_base_workspace:
+            return False
+        if self.base_workspace.exists():
+            shutil.rmtree(self.base_workspace, ignore_errors=True)
+        return True
 
     def _require_session(self, app_id: str) -> _SessionRecord:
         if not isinstance(app_id, str) or app_id not in self._sessions:
@@ -356,6 +382,9 @@ class ApplicantWorkflowManager:
         rec.state.last_error = None
         for doc in rec.state.documents:
             if doc.state == DocumentLifecycleState.ACTIVE:
+                doc.requested_slot_id = None
+                doc.assigned_slot_id = None
+                doc.slot_assignment_status = None
                 doc.slot_id = _infer_slot_id(doc.file_name, meta)
         rec.state.stage = (
             WorkflowStage.READY_FOR_VALIDATION
@@ -371,6 +400,14 @@ class ApplicantWorkflowManager:
         rec.state.stage = WorkflowStage.DOCUMENTS_BEING_ADDED
         accepted: List[str] = []
         rejected: List[RejectedFileInfo] = []
+
+        active_lower_names = {
+            d.stored_name.lower()
+            for d in rec.state.documents
+            if d.state == DocumentLifecycleState.ACTIVE
+        }
+        staging_dir = rec.workspace_dir / ".staging"
+        staging_dir.mkdir(parents=True, exist_ok=True)
 
         for raw_path in file_paths:
             p = Path(raw_path)
@@ -395,41 +432,46 @@ class ApplicantWorkflowManager:
                 continue
 
             dest = rec.workspace_dir / p.name
-            shutil.copy2(p, dest)
-            existing_active = next(
-                (
-                    d
-                    for d in rec.state.documents
-                    if d.state == DocumentLifecycleState.ACTIVE and d.stored_name == p.name
-                ),
-                None,
-            )
-            now_iso = datetime.now(timezone.utc).isoformat()
-            file_hash = _compute_sha256(dest)
-            if existing_active is None:
-                rec.state.documents.append(
-                    DocumentVersionRecord(
-                        doc_id=f"doc-{uuid.uuid4().hex[:12]}",
-                        file_name=p.name,
-                        stored_name=p.name,
-                        slot_id=_infer_slot_id(p.name, rec.state.scheme_metadata),
-                        version=1,
-                        state=DocumentLifecycleState.ACTIVE,
-                        sha256=file_hash,
-                        size_bytes=size,
-                        staged_at=now_iso,
+            if p.name.lower() in active_lower_names or dest.exists():
+                rejected.append(
+                    RejectedFileInfo(
+                        file_name=name,
+                        reason=f"Document '{p.name}' already exists in active session; use replace_document to update it.",
                     )
                 )
-            else:
-                existing_active.sha256 = file_hash
-                existing_active.size_bytes = size
-                existing_active.staged_at = now_iso
+                continue
+
+            temp_staged = staging_dir / f"{uuid.uuid4().hex}_{p.name}"
+            try:
+                shutil.copy2(p, temp_staged)
+                file_hash = _compute_sha256(temp_staged)
+                shutil.move(str(temp_staged), str(dest))
+            finally:
+                if temp_staged.exists():
+                    temp_staged.unlink(missing_ok=True)
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            rec.state.documents.append(
+                DocumentVersionRecord(
+                    doc_id=f"doc-{uuid.uuid4().hex[:12]}",
+                    file_name=p.name,
+                    stored_name=p.name,
+                    slot_id=_infer_slot_id(p.name, rec.state.scheme_metadata),
+                    version=1,
+                    state=DocumentLifecycleState.ACTIVE,
+                    sha256=file_hash,
+                    size_bytes=size,
+                    staged_at=now_iso,
+                )
+            )
+            active_lower_names.add(p.name.lower())
+            _refresh_staged_documents(rec)
+            rec.state.audit_result = None
+            rec.state.slot_statuses = []
+            rec.state.audit_stale = False
             accepted.append(p.name)
 
         _refresh_staged_documents(rec)
-        rec.state.audit_result = None
-        rec.state.slot_statuses = []
-        rec.state.audit_stale = False
         if rec.state.staged_documents:
             rec.state.stage = WorkflowStage.READY_FOR_VALIDATION
             rec.state.last_error = None if not rejected else "; ".join(f"{r.file_name}: {r.reason}" for r in rejected)
@@ -454,8 +496,11 @@ class ApplicantWorkflowManager:
             as_of=date.fromisoformat(rec.state.as_of),
         )
 
-    def validate_documents(self, app_id: str) -> ApplicantSessionState:
+    def validate_documents(self, app_id: str, as_of: Optional[str] = None) -> ApplicantSessionState:
         rec = self._require_session(app_id)
+        if as_of is not None:
+            date.fromisoformat(as_of)
+            rec.state.as_of = as_of
         if not rec.state.staged_documents:
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = "No documents staged for validation."
@@ -477,8 +522,11 @@ class ApplicantWorkflowManager:
         rec.state.last_error = None
         return rec.state.model_copy(deep=True)
 
-    def execute_scheme(self, app_id: str) -> ApplicantSessionState:
+    def execute_scheme(self, app_id: str, as_of: Optional[str] = None) -> ApplicantSessionState:
         rec = self._require_session(app_id)
+        if as_of is not None:
+            date.fromisoformat(as_of)
+            rec.state.as_of = as_of
         if not rec.state.staged_documents:
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = "No documents staged for scheme execution."

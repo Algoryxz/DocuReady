@@ -205,7 +205,7 @@ def test_sidecar_a6_workflow_protocol_end_to_end(monkeypatch, tmp_path: Path):
     staged_dir = tmp_path / "ws_root"
     staged_dir.mkdir()
     monkeypatch.setenv("DOCUREADY_WORKSPACE_ROOT", str(staged_dir))
-    staged_pdf = staged_dir / "income_cert.pdf"
+    staged_pdf = staged_dir / "extra_ration_card.pdf"
     shutil.copy(_PKT_CLEAN / "income_cert.pdf", staged_pdf)
 
     r_staged = _handle({
@@ -215,7 +215,7 @@ def test_sidecar_a6_workflow_protocol_end_to_end(monkeypatch, tmp_path: Path):
         "params": {"app_id": app_id, "file_paths": [str(staged_pdf)]},
     })
     assert r_staged["ok"] is True
-    assert "income_cert.pdf" in r_staged["result"]["upload"]["accepted"]
+    assert "extra_ration_card.pdf" in r_staged["result"]["upload"]["accepted"]
 
     # Symlink escape test (when OS allows symlinks)
     outside_target = tmp_path / "secret_outside.pdf"

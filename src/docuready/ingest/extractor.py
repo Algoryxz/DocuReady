@@ -955,7 +955,7 @@ class DocumentExtractor:
         indic_and_applicant_labels = [
             r"(?:आवेदक\s+का\s+नाम|प्रार्थी\s+का\s+नाम|ଆବେଦନକାରୀଙ୍କ\s+ନାମ|ପ୍ରାର୍ଥୀଙ୍କ\s+ନାମ)\s*[:\|\-]?\s*([^\n,;]+)",
             r"\bAPPLICANT\s*[:\|\-]\s*([^\n,;]+)",
-            r"(?:नाम|ନାମ)\s*[:\|\-]\s*([^\n,;]+)",
+            r"^\s*(?:नाम|ନାମ)\s*[:\|\-]\s*([^\n,;]+)",
         ]
 
         if doc_type == DocumentType.INCOME_CERT:
