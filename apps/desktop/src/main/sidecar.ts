@@ -441,7 +441,9 @@ export class SidecarManager extends EventEmitter {
     packetDir: string,
     packetId: string,
     asOf: string,
-    schemeId?: string
+    schemeId?: string,
+    checkMode?: string,
+    documentType?: string
   ): Promise<AuditStatusResponse> {
     const jobId = `audit-${crypto.randomUUID()}`;
     this.currentAuditJobId = jobId;
@@ -453,7 +455,9 @@ export class SidecarManager extends EventEmitter {
           packet_dir: packetDir,
           packet_id: packetId,
           as_of: asOf,
-          ...(schemeId ? { scheme_id: schemeId } : {})
+          ...(schemeId ? { scheme_id: schemeId } : {}),
+          ...(checkMode ? { check_mode: checkMode } : {}),
+          ...(documentType ? { document_type: documentType } : {})
         },
         120000 // 2 min timeout for packet audit
       );

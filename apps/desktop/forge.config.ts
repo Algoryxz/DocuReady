@@ -17,8 +17,12 @@ const config: ForgeConfig = {
   makers: [
     new MakerSquirrel({
       name: "DocuReady",
-      authors: "DocuReady Team",
-      setupExe: "DocuReady-0.1.0-Setup.exe"
+      title: "DocuReady",
+      authors: "DocuReady Contributors",
+      description: "Local-first document readiness and pre-submission verification workbench",
+      exe: "DocuReady.exe",
+      setupExe: "DocuReady-0.1.0-Setup.exe",
+      noMsi: true
     }),
     new MakerZIP({}, ["win32"])
   ],

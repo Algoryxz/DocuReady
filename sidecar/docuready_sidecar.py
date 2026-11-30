@@ -12,6 +12,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+if not getattr(sys, "frozen", False):
+    _repo_src = str(Path(__file__).resolve().parent.parent / "src")
+    if _repo_src not in sys.path:
+        sys.path.insert(0, _repo_src)
+
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 1_048_576
 MAX_PACKET_DOCUMENTS = 20
@@ -160,6 +165,18 @@ def _resolve_scheme_config(scheme_id: Any) -> Any:
                 DocumentType.BANK_PASSBOOK,
             ],
         ),
+        "pm_kisan_advisory": lambda: SchemeConfig(
+            name="PM-KISAN Samman Nidhi (Advisory Catalogue Entry)",
+            target_state="INDIA",
+            income_ceiling=0.0,
+            mandatory_documents=[],
+        ),
+        "odisha_madhu_babu_pension_advisory": lambda: SchemeConfig(
+            name="Madhu Babu Pension Yojana (Advisory Catalogue Entry)",
+            target_state="ODISHA",
+            income_ceiling=0.0,
+            mandatory_documents=[],
+        ),
     }
 
     if normalized not in registry:
@@ -238,7 +255,32 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(as_of_value, str) or not as_of_value:
             raise ValueError("An explicit ISO date is required for deterministic audits.")
         effective_date = date.fromisoformat(as_of_value)
-        scheme_config = _resolve_scheme_config(params.get("scheme_id"))
+
+        check_mode = params.get("check_mode") or "welfare_scheme"
+        if check_mode not in ("single_document", "grouped_documents", "welfare_scheme"):
+            raise ValueError(f"Unsupported check_mode: {check_mode}")
+
+        explicit_doc_type = None
+        raw_doc_type = params.get("document_type")
+        if isinstance(raw_doc_type, str) and raw_doc_type.strip():
+            from docuready.domain.models import DocumentType
+            try:
+                explicit_doc_type = DocumentType(raw_doc_type.strip())
+            except ValueError:
+                explicit_doc_type = None
+
+        scheme_id_param = params.get("scheme_id")
+        if check_mode == "welfare_scheme":
+            scheme_config = _resolve_scheme_config(scheme_id_param)
+        else:
+            scheme_config = _resolve_scheme_config("general_scholarship")
+
+        # Advisory unverified schemes must not fail-reject on missing slots
+        effective_pipeline_mode = (
+            "grouped_documents"
+            if check_mode == "welfare_scheme" and str(scheme_id_param or "").endswith("_advisory")
+            else check_mode
+        )
 
         # Enforce packet document limits
         doc_files = [p for p in packet_dir.iterdir() if p.is_file() and not p.name.startswith(".")]
@@ -321,6 +363,8 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             packet_id=packet_id,
             as_of=effective_date,
             progress_callback=_on_pipeline_progress,
+            check_mode=effective_pipeline_mode,
+            explicit_document_type=explicit_doc_type,
         )
 
         # Stage 4: Redaction & Canonical Formatting

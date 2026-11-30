@@ -47,7 +47,10 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
     return await ipcRenderer.invoke("packet:create", {
       documentIds: options.documentIds,
       schemeId: options.schemeId || "general_scholarship",
-      asOf: options.asOf
+      asOf: options.asOf,
+      ...(options.checkMode ? { checkMode: options.checkMode } : {}),
+      ...(options.documentType ? { documentType: options.documentType } : {}),
+      ...(options.groupId ? { groupId: options.groupId } : {})
     });
   },
 

@@ -60,10 +60,25 @@ export interface DocumentDescriptor {
   fileType: SupportedFileType;
 }
 
+export type CheckMode = "single_document" | "grouped_documents" | "welfare_scheme";
+
+export type ValidationCapability = "full_rules" | "basic_ocr_only" | "unsupported";
+
+export type SchemeApprovalState =
+  | "OFFICIAL_SOURCE_VERIFIED"
+  | "SECONDARY_SOURCE_ONLY"
+  | "UNVERIFIED"
+  | "EXPIRED"
+  | "CONFLICTING"
+  | "HUMAN_REVIEW_REQUIRED";
+
 export interface CreatePacketOptions {
   schemeId?: string;
   asOf?: string; // ISO date YYYY-MM-DD
   documentIds: string[];
+  checkMode?: CheckMode;
+  documentType?: string;
+  groupId?: string;
 }
 
 export interface PacketDescriptor {
@@ -72,6 +87,9 @@ export interface PacketDescriptor {
   asOf: string;
   documentCount: number;
   createdAt: string;
+  checkMode?: CheckMode;
+  documentType?: string;
+  groupId?: string;
 }
 
 export type AuditJobStatus =

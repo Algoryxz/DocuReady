@@ -50,6 +50,9 @@ export interface StoredPacket {
   workspaceDir: string;
   documentCount: number;
   createdAt: string;
+  checkMode?: "single_document" | "grouped_documents" | "welfare_scheme";
+  documentType?: string;
+  groupId?: string;
 }
 
 export class WorkspaceManager {
@@ -169,7 +172,10 @@ export class WorkspaceManager {
   public async createPacket(
     documentIds: string[],
     schemeId: string = "general_scholarship",
-    asOf?: string
+    asOf?: string,
+    checkMode: "single_document" | "grouped_documents" | "welfare_scheme" = "welfare_scheme",
+    documentType?: string,
+    groupId?: string
   ): Promise<PacketDescriptor> {
     if (!documentIds || documentIds.length === 0) {
       throw new Error("Cannot create packet: At least one document is required.");
@@ -220,7 +226,10 @@ export class WorkspaceManager {
       asOf: effectiveAsOf,
       workspaceDir: packetDir,
       documentCount: documentIds.length,
-      createdAt
+      createdAt,
+      checkMode,
+      ...(documentType ? { documentType } : {}),
+      ...(groupId ? { groupId } : {})
     };
 
     this.packets.set(packetId, storedPacket);
@@ -230,7 +239,10 @@ export class WorkspaceManager {
       schemeId,
       asOf: effectiveAsOf,
       documentCount: documentIds.length,
-      createdAt
+      createdAt,
+      checkMode,
+      ...(documentType ? { documentType } : {}),
+      ...(groupId ? { groupId } : {})
     };
   }
 

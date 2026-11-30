@@ -14,6 +14,7 @@ import type {
   AuditProgress,
   AuditRunRecordDTO,
   AuditStatusResponse,
+  CheckMode,
   DiagnosticReport,
   DocumentDescriptor,
   DuplicateSummaryDTO,
@@ -44,6 +45,13 @@ import {
   matchDocumentToSlot,
   type SchemeDefinition
 } from "./utils/schemeRequirements.ts";
+import {
+  DOCUMENT_GROUPS,
+  DOCUMENT_TYPE_CATALOGUE,
+  getDocumentGroupById,
+  getDocumentTypeById,
+  suggestDocumentTypeForFilename
+} from "./utils/checkCatalogues.ts";
 import { runClientPreflight } from "./utils/preflightValidator.ts";
 import "./styles.css";
 
@@ -79,7 +87,13 @@ const VERIFICATION_STAGES = [
 function App(): React.JSX.Element {
   const [health, setHealth] = useState<EngineHealth | null>(null);
   const [documents, setDocuments] = useState<DocumentDescriptor[]>([]);
+  const [checkMode, setCheckMode] = useState<CheckMode>("welfare_scheme");
+  const [selectedDocType, setSelectedDocType] = useState<string>("INCOME_CERT");
+  const [docTypeSearch, setDocTypeSearch] = useState<string>("");
+  const [selectedGroupId, setSelectedGroupId] = useState<string>("student_scholarship");
   const [schemeId, setSchemeId] = useState<string>("odisha_post_matric");
+  const [schemeSearch, setSchemeSearch] = useState<string>("");
+  const [jurisdictionFilter, setJurisdictionFilter] = useState<string>("ALL");
   const [asOfDate, setAsOfDate] = useState<string>("2026-11-16");
   const [currentPacket, setCurrentPacket] = useState<PacketDescriptor | null>(null);
   const [auditStatus, setAuditStatus] = useState<string>("idle");
@@ -200,8 +214,36 @@ function App(): React.JSX.Element {
     }
   }, []);
 
-  const currentScheme = useMemo<SchemeDefinition>(() => getSchemeById(schemeId), [schemeId]);
-  const preflight = useMemo(() => runClientPreflight(documents, currentScheme), [documents, currentScheme]);
+  const currentScheme = useMemo<SchemeDefinition | null>(() => getSchemeById(schemeId), [schemeId]);
+  const preflight = useMemo(
+    () => runClientPreflight(documents, currentScheme, { checkMode, documentType: selectedDocType }),
+    [documents, currentScheme, checkMode, selectedDocType]
+  );
+
+  const filteredDocTypes = useMemo(() => {
+    const q = docTypeSearch.trim().toLowerCase();
+    if (!q) return DOCUMENT_TYPE_CATALOGUE;
+    return DOCUMENT_TYPE_CATALOGUE.filter(
+      (d) =>
+        d.label.toLowerCase().includes(q) ||
+        d.category.toLowerCase().includes(q) ||
+        d.description.toLowerCase().includes(q)
+    );
+  }, [docTypeSearch]);
+
+  const filteredSchemes = useMemo(() => {
+    const q = schemeSearch.trim().toLowerCase();
+    return SUPPORTED_SCHEMES.filter((s) => {
+      if (jurisdictionFilter !== "ALL" && s.jurisdiction !== jurisdictionFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.authority.toLowerCase().includes(q) ||
+        s.sector.toLowerCase().includes(q) ||
+        s.jurisdiction.toLowerCase().includes(q)
+      );
+    });
+  }, [schemeSearch, jurisdictionFilter]);
   const normalizedData = useMemo(
     () => normalizeFindingsAndEvidence(auditResult, documents),
     [auditResult, documents]
@@ -293,7 +335,7 @@ function App(): React.JSX.Element {
       const selected = await window.docureadyDesktop.selectDocuments();
       if (selected.length === 0) return;
       const newDoc = selected[0];
-      const matchedSlot = matchDocumentToSlot(docToReplace.name, currentScheme)?.slot;
+      const matchedSlot = currentScheme ? matchDocumentToSlot(docToReplace.name, currentScheme)?.slot : undefined;
 
       if (auditResult && currentPacket && matchedSlot && typeof window.docureadyDesktop.replaceDocument === "function") {
         setPreviousScore(auditResult.readiness_score);
@@ -365,7 +407,10 @@ function App(): React.JSX.Element {
       const packet = await window.docureadyDesktop.createPacket({
         documentIds: documents.map((d) => d.id),
         schemeId,
-        asOf: asOfDate
+        asOf: asOfDate,
+        checkMode,
+        ...(checkMode === "single_document" ? { documentType: selectedDocType } : {}),
+        ...(checkMode === "grouped_documents" ? { groupId: selectedGroupId } : {})
       });
       setCurrentPacket(packet);
 
@@ -765,44 +810,190 @@ function App(): React.JSX.Element {
             <div className="page-container">
               <h1 className="h1-editorial">New document check</h1>
               <p className="lead-newsreader">
-                Choose your scheme, add your PDF or image files, and let DocuReady check them for missing information or mismatched details.
+                Choose how you want to check your documents: inspect one document on its own, check a group of related documents together, or check against a documented welfare scheme.
               </p>
 
-              <section className="step-section">
-                <div className="step-kicker">Step 1 &middot; Choose scheme</div>
-                <select
-                  className="scheme-select-lg"
-                  value={schemeId}
-                  onChange={(e) => setSchemeId(e.target.value)}
-                  aria-label="Choose scheme"
-                >
-                  {SUPPORTED_SCHEMES.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-                <p className="support-copy" style={{ margin: "4px 0 0" }}>
-                  {currentScheme.description}
-                </p>
-
-                <ul className="needed-docs-list" aria-label="Documents needed">
-                  {currentScheme.slots.map((slot) => {
-                    const matched = preflight.matchedSlots.some((m) => m.slot.slot === slot.slot);
+              {/* Mode Selector */}
+              <section className="step-section" aria-label="Check mode selection">
+                <div className="step-kicker">Step 1 &middot; Choose check mode</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px", marginTop: "8px" }}>
+                  {(
+                    [
+                      {
+                        id: "single_document" as CheckMode,
+                        title: "Single Document Check",
+                        desc: "Validate one document independently for file quality, OCR legibility, and document-specific rules."
+                      },
+                      {
+                        id: "grouped_documents" as CheckMode,
+                        title: "Grouped Document Check",
+                        desc: "Check a collection of related documents together for consistency and duplicates without fixed scheme slots."
+                      },
+                      {
+                        id: "welfare_scheme" as CheckMode,
+                        title: "Welfare Scheme Check",
+                        desc: "Check uploaded documents against a governed welfare scheme catalogue and its source record."
+                      }
+                    ]
+                  ).map((m) => {
+                    const active = checkMode === m.id;
                     return (
-                      <li key={slot.slot} className="needed-doc-row">
-                        {matched ? (
-                          <IconCheckCircle size={15} className="text-emerald" />
-                        ) : (
-                          <IconAlertTriangle size={15} className="text-amber" />
-                        )}
-                        <span>{slot.label}</span>
-                      </li>
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setCheckMode(m.id)}
+                        aria-pressed={active}
+                        style={{
+                          textAlign: "left",
+                          padding: "12px",
+                          borderRadius: "4px",
+                          border: active ? "2px solid var(--antique-brass, #B08A55)" : "1px solid var(--stone, #A69A84)",
+                          background: active ? "var(--aged-parchment, #E9DFC9)" : "transparent",
+                          cursor: "pointer"
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, fontSize: "0.95rem" }}>{m.title}</div>
+                        <div className="support-copy" style={{ marginTop: "4px", fontSize: "0.82rem" }}>{m.desc}</div>
+                      </button>
                     );
                   })}
-                </ul>
+                </div>
               </section>
 
+              {/* Mode-specific Configuration */}
+              {checkMode === "single_document" && (
+                <section className="step-section">
+                  <div className="step-kicker">Step 2 &middot; Select document type</div>
+                  <input
+                    type="search"
+                    value={docTypeSearch}
+                    onChange={(e) => setDocTypeSearch(e.target.value)}
+                    placeholder="Search document types (e.g. Aadhaar, Income, PAN, Marksheet)..."
+                    aria-label="Search document types"
+                    style={{ width: "100%", padding: "8px 10px", border: "1px solid var(--stone, #A69A84)", borderRadius: "4px", marginBottom: "8px" }}
+                  />
+                  <select
+                    className="scheme-select-lg"
+                    value={selectedDocType}
+                    onChange={(e) => setSelectedDocType(e.target.value)}
+                    aria-label="Document type"
+                  >
+                    {filteredDocTypes.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.category}] {d.label} — {d.validationCapability === "full_rules" ? "Full rules" : d.validationCapability === "basic_ocr_only" ? "Basic OCR/file only" : "Unsupported rules"}
+                      </option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const dt = getDocumentTypeById(selectedDocType);
+                    if (!dt) return null;
+                    return (
+                      <p className="support-copy" style={{ margin: "6px 0 0" }}>
+                        <strong>Capability ({dt.validationCapability}):</strong> {dt.capabilityNote}
+                      </p>
+                    );
+                  })()}
+                </section>
+              )}
+
+              {checkMode === "grouped_documents" && (
+                <section className="step-section">
+                  <div className="step-kicker">Step 2 &middot; Choose document group</div>
+                  <select
+                    className="scheme-select-lg"
+                    value={selectedGroupId}
+                    onChange={(e) => setSelectedGroupId(e.target.value)}
+                    aria-label="Document group"
+                  >
+                    {DOCUMENT_GROUPS.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const grp = getDocumentGroupById(selectedGroupId);
+                    if (!grp) return null;
+                    return (
+                      <p className="support-copy" style={{ margin: "6px 0 0" }}>
+                        {grp.description} <em>(Grouping choice only — does not impose mandatory government requirements.)</em>
+                      </p>
+                    );
+                  })()}
+                </section>
+              )}
+
+              {checkMode === "welfare_scheme" && (
+                <section className="step-section">
+                  <div className="step-kicker">Step 2 &middot; Choose welfare scheme</div>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "8px" }}>
+                    <input
+                      type="search"
+                      value={schemeSearch}
+                      onChange={(e) => setSchemeSearch(e.target.value)}
+                      placeholder="Search welfare schemes, authorities, or sectors..."
+                      aria-label="Search welfare schemes"
+                      style={{ flex: "1 1 220px", padding: "8px 10px", border: "1px solid var(--stone, #A69A84)", borderRadius: "4px" }}
+                    />
+                    <select
+                      value={jurisdictionFilter}
+                      onChange={(e) => setJurisdictionFilter(e.target.value)}
+                      aria-label="Filter by jurisdiction"
+                      style={{ padding: "8px 10px", border: "1px solid var(--stone, #A69A84)", borderRadius: "4px" }}
+                    >
+                      <option value="ALL">All Jurisdictions</option>
+                      <option value="Central Government">Central Government</option>
+                      <option value="Odisha Government">Odisha Government</option>
+                      <option value="Other State Governments">Other State Governments</option>
+                    </select>
+                  </div>
+                  <select
+                    className="scheme-select-lg"
+                    value={schemeId}
+                    onChange={(e) => setSchemeId(e.target.value)}
+                    aria-label="Choose scheme"
+                  >
+                    {filteredSchemes.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} [{s.jurisdiction} · {s.sourceRecord.approval_state}]
+                      </option>
+                    ))}
+                  </select>
+                  {!currentScheme ? (
+                    <div className="notice-bar error" role="alert" style={{ marginTop: "8px" }}>
+                      Selected welfare scheme &lsquo;{schemeId}&rsquo; is unknown or unavailable in the governed catalogue.
+                    </div>
+                  ) : (
+                    <>
+                      <p className="support-copy" style={{ margin: "6px 0 0" }}>
+                        {currentScheme.description}
+                      </p>
+                      <div style={{ marginTop: "8px", padding: "8px 10px", border: "1px solid var(--stone, #A69A84)", borderRadius: "4px", fontSize: "0.82rem" }}>
+                        <strong>Source Governance ({currentScheme.sourceRecord.approval_state}):</strong>{" "}
+                        {currentScheme.sourceRecord.issuing_authority} &middot; Rule{" "}
+                        <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{currentScheme.sourceRecord.rule_id}</span>{" "}
+                        v{currentScheme.sourceRecord.rule_version} &middot; Recheck: {currentScheme.sourceRecord.next_recheck_at}
+                      </div>
+                      <ul className="needed-docs-list" aria-label="Documents needed">
+                        {currentScheme.slots.map((slot) => {
+                          const matched = preflight.matchedSlots.some((m) => m.slot.slot === slot.slot);
+                          return (
+                            <li key={slot.slot} className="needed-doc-row">
+                              {matched ? (
+                                <IconCheckCircle size={15} className="text-emerald" />
+                              ) : (
+                                <IconAlertTriangle size={15} className="text-amber" />
+                              )}
+                              <span>{slot.label} {slot.mandatory ? "(Required)" : "(Optional)"}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
+                </section>
+              )}
+
               <section className="step-section">
-                <div className="step-kicker">Step 2 &middot; Add your documents</div>
+                <div className="step-kicker">Step 3 &middot; Add your documents</div>
                 <div
                   className={`upload-zone ${isDragging ? "dragging" : ""}`}
                   onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
@@ -845,13 +1036,25 @@ function App(): React.JSX.Element {
                   <div className="step-kicker">Step 3 &middot; Your uploaded documents ({documents.length})</div>
                   <ul className="uploaded-list">
                     {documents.map((doc) => {
-                      const slot = matchDocumentToSlot(doc.name, currentScheme);
+                      const slot =
+                        checkMode === "welfare_scheme" && currentScheme
+                          ? matchDocumentToSlot(doc.name, currentScheme)
+                          : null;
+                      const suggested = suggestDocumentTypeForFilename(doc.name);
+                      const typeLabel =
+                        checkMode === "single_document"
+                          ? getDocumentTypeById(selectedDocType)?.label || selectedDocType
+                          : slot
+                          ? slot.label
+                          : suggested
+                          ? `Suggested: ${suggested.label}`
+                          : "Supporting document";
                       return (
                         <li key={doc.id} className="uploaded-row">
                           <div className="uploaded-row-info">
                             <strong>{doc.name}</strong>
                             <span className="support-copy">
-                              {slot ? slot.label : "Supporting document"} &middot; {(doc.size / 1024).toFixed(1)} KB
+                              {typeLabel} &middot; {(doc.size / 1024).toFixed(1)} KB
                             </span>
                           </div>
                           <div className="uploaded-row-actions">
@@ -907,6 +1110,9 @@ function App(): React.JSX.Element {
                       </span>
                     )}
                   </div>
+                  <p className="home-quiet-note" style={{ marginTop: "16px" }}>
+                    DocuReady assists with document preparation and consistency checks. It does not authenticate documents, decide official eligibility, or approve, reject, or submit government applications. Uncertain results require human review.
+                  </p>
                 </section>
               )}
             </div>

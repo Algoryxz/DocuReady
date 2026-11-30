@@ -110,7 +110,7 @@ export const DocumentIntake: React.FC<DocumentIntakeProps> = ({
                 : `${documents.length} document(s) staged in local workspace`}
             </span>
             <span className="drop-sub-text">
-              Accepts PDF, PNG, JPG (up to 25 MB each) &bull; Processed locally on your device &bull; Zero network transmission
+              Accepts PDF, PNG, JPG (up to 50 MB each) &bull; Processed locally on your device &bull; Ephemeral workspace
             </span>
           </div>
         </div>

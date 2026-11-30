@@ -61,6 +61,8 @@ class AuditPipeline:
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        check_mode: str = "welfare_scheme",
+        explicit_document_type: Optional[DocumentType] = None,
     ) -> Tuple_Audit:
         """
         Ingests all PDF documents in packet_dir, extracts fields with provenance,
@@ -104,7 +106,7 @@ class AuditPipeline:
             doc_total = len(doc_files)
             for idx, file_name in enumerate(doc_files, start=1):
                 file_path = os.path.join(packet_dir, file_name)
-                expected_type = type_mapping.get(file_name.lower())
+                expected_type = explicit_document_type or type_mapping.get(file_name.lower())
                 _emit({
                     "stage": "document_started",
                     "file_name": file_name,
@@ -156,6 +158,58 @@ class AuditPipeline:
         audit_result = self.validator.validate_packet(
             pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
         )
+        if check_mode == "single_document":
+            # Single Document Check: remove unrelated missing-slot and multi-doc mismatch findings
+            uploaded_slots = {
+                (d.doc_type.value if hasattr(d.doc_type, "value") else str(d.doc_type))
+                for d in all_ingested_docs
+            }
+            filtered = []
+            for f in audit_result.findings:
+                if f.rule_id == "RULE-DOC-01":
+                    continue
+                if len(f.documents_involved) >= 2:
+                    continue
+                if f.documents_involved and not (set(f.documents_involved) & uploaded_slots):
+                    continue
+                filtered.append(f)
+            audit_result.findings = filtered
+            if not audit_result.findings and all_ingested_docs:
+                from docuready.domain.models import EvidenceProvenance, Finding, Severity
+                from docuready.domain.enums import Raw, ReasonCode, Status
+                first_doc = all_ingested_docs[0]
+                dt_val = first_doc.doc_type.value if hasattr(first_doc.doc_type, "value") else str(first_doc.doc_type)
+                advisory = Finding(
+                    rule_id="RULE-SINGLE-01",
+                    rule_name="Single Document Integrity & OCR Check",
+                    status=FindingStatus.PASS if first_doc.status == "VALID" else FindingStatus.REVIEW,
+                    severity=Severity.INFO if first_doc.status == "VALID" else Severity.REVIEW,
+                    penalty=0,
+                    field="SINGLE_DOCUMENT_CHECK",
+                    documents_involved=[dt_val],
+                    message=(
+                        f"File integrity and OCR extraction completed ({first_doc.extraction_method}, {first_doc.page_count} page(s))."
+                        if first_doc.status == "VALID"
+                        else f"Document requires human review (status={first_doc.status})."
+                    ),
+                    evidence=[EvidenceProvenance(document_type=dt_val, file_name=os.path.basename(first_doc.file_path), page_number=1 if first_doc.page_count >= 1 else None, extracted_field="document_status", extraction_method=first_doc.extraction_method, ocr_confidence=first_doc.mean_ocr_confidence)],
+                    remediation="No action required." if first_doc.status == "VALID" else "Inspect the uploaded document for legibility.",
+                    statutory_reference="DocuReady Single-Document Advisory Check",
+                )
+                advisory.set_resolution(
+                    Raw.SATISFIED if first_doc.status == "VALID" else Raw.INDETERMINATE,
+                    Status.PASS if first_doc.status == "VALID" else Status.REVIEW,
+                    ReasonCode.CONFIRMED_OK.value if first_doc.status == "VALID" else ReasonCode.EVIDENCE_UNCERTAIN.value,
+                )
+                audit_result.findings.append(advisory)
+            audit_result.readiness_score = max(0, 100 - sum(f.penalty for f in audit_result.findings))
+            audit_result.derive_readiness_from_findings()
+        elif check_mode == "grouped_documents":
+            # Grouped Document Check: do not invent mandatory scheme slots
+            audit_result.findings = [f for f in audit_result.findings if f.rule_id != "RULE-DOC-01"]
+            audit_result.readiness_score = max(0, 100 - sum(f.penalty for f in audit_result.findings))
+            audit_result.derive_readiness_from_findings()
+
         # B4: Privacy-first duplicate detection across all ingested files
         dup_report = analyze_packet_duplicates(all_ingested_docs or list(extracted_docs.values()))
         dup_findings = build_duplicate_findings(dup_report)
