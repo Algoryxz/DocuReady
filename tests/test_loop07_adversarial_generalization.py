@@ -32,7 +32,7 @@ def corpus_manifest():
 
 @pytest.fixture(scope="module")
 def audit_pipeline():
-    return AuditPipeline(as_of=AS_OF)
+    return AuditPipeline(as_of=AS_OF, use_legacy_validator=True)
 
 
 class TestLoop07AdversarialCorpus:

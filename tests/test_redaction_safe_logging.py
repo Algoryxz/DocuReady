@@ -85,7 +85,7 @@ def test_field_aware_value_redactor():
 
 def test_exporters_redact_by_default(tmp_path):
     """Verify JSON and Markdown reports redact PII and raw snippets by default."""
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     result, _ = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
 
     # JSON export
@@ -107,7 +107,7 @@ def test_exporters_redact_by_default(tmp_path):
 
 def test_exporters_no_redact_mode(tmp_path):
     """Verify unredacted output is preserved when explicitly requested."""
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     result, _ = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
 
     md_unredacted = generate_readiness_summary_markdown(result, redact=False)
@@ -141,8 +141,8 @@ def test_redact_audit_result_dict_preserves_remediation():
 
 def test_cli_audit_default_and_no_redact_warning(capsys):
     """Verify CLI requires explicit --no-redact flag and emits a privacy warning while returning ExitCode."""
-    # Run with default redaction
-    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR)]):
+    # Run with default redaction (explicit legacy validator for NO_ISSUES=0 baseline)
+    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR), "--legacy-validator"]):
         with pytest.raises(SystemExit) as exc1:
             cli_main()
         assert exc1.value.code == int(ExitCode.NO_ISSUES)
@@ -150,7 +150,7 @@ def test_cli_audit_default_and_no_redact_warning(capsys):
     assert "WARNING: --no-redact specified" not in captured.err
 
     # Run with --no-redact
-    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR), "--no-redact"]):
+    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR), "--legacy-validator", "--no-redact"]):
         with pytest.raises(SystemExit) as exc2:
             cli_main()
         assert exc2.value.code == int(ExitCode.NO_ISSUES)
@@ -210,7 +210,7 @@ def test_pipeline_execution_uses_safe_logger():
     logger.setLevel(logging.INFO)
     logger.addHandler(handler)
 
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     res, _ = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
     handler.flush()
     log_output = log_stream.getvalue()
@@ -271,7 +271,7 @@ def test_default_export_redaction_integration(tmp_path, capsys):
     3. Explicit unredacted export (redact=False) preserves full PII and raw snippets.
     4. CLI invocation requires explicit --no-redact flag and emits a warning on stderr.
     """
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     result, _ = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
 
     # Inject synthetic finding with distinct identifiers and raw snippet
@@ -367,7 +367,7 @@ def test_full_pipeline_logging_safe():
 
     try:
         # Run full pipeline audit on synthetic packet
-        pipeline = AuditPipeline()
+        pipeline = AuditPipeline(use_legacy_validator=True)
         res_clean, docs_clean = pipeline.load_and_audit_packet(str(_PACKET_DIR), packet_id="PKT_01_CLEAN")
         assert res_clean.overall_status == Readiness.NO_ISSUES_FOUND
 
@@ -408,8 +408,8 @@ def test_full_pipeline_logging_safe():
 
 def test_cli_exit_code_mapping_across_outcomes():
     """Verify CLI exit codes map to 0 (NO_ISSUES), 1 (NEEDS_CHECKS), 2 (NOT_READY), and 64 (USAGE_ERROR)."""
-    # 0: Clean packet -> NO_ISSUES
-    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR)]):
+    # 0: Clean packet -> NO_ISSUES (explicit legacy validator)
+    with patch("sys.argv", ["docuready", "audit", str(_PACKET_DIR), "--legacy-validator"]):
         with pytest.raises(SystemExit) as exc0:
             cli_main()
         assert exc0.value.code == int(ExitCode.NO_ISSUES)

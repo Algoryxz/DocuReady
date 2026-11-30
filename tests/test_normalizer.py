@@ -83,6 +83,37 @@ def test_name_normalization_and_comparison():
     assert res_empty["grade"] == MatchGrade.AMBIGUOUS
 
 
+def test_indic_and_mixed_script_name_normalization():
+    assert normalize_name("श्री रमेश कुमार नायक") == "रमेश कुमार नायक"
+    assert normalize_name("प्रज्ञा  ज़ैदी") == "प्रज्ञा ज़ैदी"
+    assert normalize_name("प्रज्ञा\u200D") == "प्रज्ञा"
+    assert normalize_name("ଶ୍ରୀ ରମେଶ ନାୟକ") == "ରମେଶ ନାୟକ"
+    assert normalize_name("ସ୍ମୃତି ରଞ୍ଜନ ନାୟକ") == "ସ୍ମୃତି ରଞ୍ଜନ ନାୟକ"
+    assert normalize_name("रमेश Nayak") == "रमेश NAYAK"
+    assert normalize_name("ରମେଶ Nayak") == "ରମେଶ NAYAK"
+
+    res_hi = compare_names("रमेश कुमार नायक", "श्री रमेश कुमार नायक")
+    assert res_hi["status"] == "PASS"
+    assert res_hi["grade"] == MatchGrade.EXACT
+
+    res_hi_diff = compare_names("रमेश नायक", "सुरेश नायक")
+    assert res_hi_diff["status"] == "FAIL"
+    assert res_hi_diff["grade"] == MatchGrade.CONFLICT
+
+    res_or_single = compare_names("ରମେଶ", "ରମେଶ ନାୟକ")
+    assert res_or_single["status"] == "REVIEW"
+    assert res_or_single["grade"] == MatchGrade.AMBIGUOUS
+
+    res_cross_hi = compare_names("रमेश नायक", "Ramesh Nayak")
+    assert res_cross_hi["status"] == "FAIL"
+    assert res_cross_hi["grade"] == MatchGrade.AMBIGUOUS
+    assert res_cross_hi["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
+
+    res_adv = compare_names("रमेश नायक", "---")
+    assert res_adv["status"] == "FAIL"
+    assert res_adv["type"] == "EMPTY_FIELD"
+
+
 def test_date_parsing_and_ambiguity():
     # Standard format
     dt, status, amb = parse_and_normalize_date("14/05/2003")
@@ -269,7 +300,7 @@ def test_cross_script_name_matching_boundary():
     res_ori = compare_names("Pravasini Sahoo", "ପ୍ରଭାସିନୀ ସାହୁ")
     assert res_ori["grade"] == MatchGrade.AMBIGUOUS
     assert res_ori["status"] == "FAIL"
-    assert res_ori["type"] == "EMPTY_FIELD"
+    assert res_ori["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
     resolved_ori = resolve_outcome(
         raw=Raw.INDETERMINATE,
         weakest_evidence=EvidenceState.VERIFIED,
@@ -281,7 +312,7 @@ def test_cross_script_name_matching_boundary():
     res_hin = compare_names("Pravasini Sahoo", "प्रभासिनी साहू")
     assert res_hin["grade"] == MatchGrade.AMBIGUOUS
     assert res_hin["status"] == "FAIL"
-    assert res_hin["type"] == "EMPTY_FIELD"
+    assert res_hin["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
     resolved_hin = resolve_outcome(
         raw=Raw.INDETERMINATE,
         weakest_evidence=EvidenceState.VERIFIED,

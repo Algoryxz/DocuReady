@@ -107,7 +107,8 @@ def generate_readiness_summary_markdown(
                 field_info = f" [Field: `{ev.extracted_field}`]" if ev.extracted_field else ""
                 md.append(f"  - `{ev.document_type}`: {snippet_txt} [{loc}]{field_info}")
 
-        md.append(f"- **Actionable Remediation Guidance:**  \n  👉 **{f.remediation}**\n")
+        remediation_txt = _sanitize_message(f.remediation) if redact else f.remediation
+        md.append(f"- **Actionable Remediation Guidance:**  \n  👉 **{remediation_txt}**\n")
 
     md.append("---")
     md.append("### Legal Notice & System Boundaries")

@@ -12,6 +12,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+# Ensure source-mode sidecar imports its own repository's src/ before any external editable install
+if not getattr(sys, "frozen", False):
+    _repo_src = str(Path(__file__).resolve().parent.parent / "src")
+    if _repo_src not in sys.path:
+        sys.path.insert(0, _repo_src)
+
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 1_048_576
 MAX_PACKET_DOCUMENTS = 20
@@ -64,6 +70,21 @@ def _workspace_path(raw_path: Any) -> Path:
     return candidate
 
 
+def _workspace_file_path(raw_path: Any) -> Path:
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("A document file path is required.")
+
+    root_value = os.environ.get("DOCUREADY_WORKSPACE_ROOT")
+    if not root_value:
+        raise RuntimeError("The desktop workspace root was not configured.")
+
+    root = Path(root_value).resolve(strict=True)
+    candidate = Path(raw_path).resolve(strict=True)
+    if candidate == root or not candidate.is_file() or not candidate.is_relative_to(root):
+        raise ValueError("The document file is outside the managed workspace.")
+    return candidate
+
+
 def _document_summaries(extracted_docs: dict[Any, Any]) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for doc in extracted_docs.values():
@@ -107,10 +128,17 @@ def _get_ocr_availability() -> bool:
         return False
 
 
+def _get_workflow_manager():
+    from docuready.workflow import ApplicantWorkflowManager
+
+    global _WORKFLOW_MANAGER
+    if "_WORKFLOW_MANAGER" not in globals() or _WORKFLOW_MANAGER is None:
+        _WORKFLOW_MANAGER = ApplicantWorkflowManager()
+    return _WORKFLOW_MANAGER
+
+
 def _handle(request: dict[str, Any]) -> dict[str, Any]:
     from docuready import __version__ as engine_version
-    from docuready.pipeline import AuditPipeline
-    from docuready.report.redact import redact_audit_result_dict
 
     request_id = request.get("id")
     method = request.get("method")
@@ -192,7 +220,25 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-        pipeline = AuditPipeline(as_of=effective_date)
+        pack_dir = params.get("pack_dir")
+        scheme_id = params.get("scheme_id")
+        use_legacy = bool(params.get("use_legacy_validator", False))
+        allow_draft = bool(params.get("allow_draft", False))
+        if pack_dir is None and isinstance(scheme_id, str) and scheme_id.strip() and not use_legacy:
+            from docuready.workflow import resolve_scheme_pack_dir
+
+            pack_dir = resolve_scheme_pack_dir(scheme_id.strip())
+            if scheme_id.strip() == "generic.demo":
+                allow_draft = True
+        from docuready.pipeline import AuditPipeline
+        from docuready.report.redact import redact_audit_result_dict
+
+        pipeline = AuditPipeline(
+            as_of=effective_date,
+            pack_dir=pack_dir,
+            allow_draft=allow_draft,
+            use_legacy_validator=use_legacy,
+        )
 
         # Stage 2: Extraction
         _write_frame(
@@ -248,6 +294,118 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
             },
         }
 
+    if method == "list_schemes":
+        from docuready.workflow import list_available_schemes
+
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "schemes": [s.model_dump(mode="json") for s in list_available_schemes()],
+            },
+        }
+
+    if method == "get_scheme":
+        from docuready.workflow import get_scheme_metadata
+
+        scheme_id = params.get("scheme_id", "")
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "scheme": get_scheme_metadata(scheme_id).model_dump(mode="json"),
+            },
+        }
+
+    if method == "workflow_start":
+        state = _get_workflow_manager().start_application(
+            scheme_id=params.get("scheme_id", ""),
+            as_of=params.get("as_of"),
+        )
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
+    if method == "workflow_select_scheme":
+        state = _get_workflow_manager().select_scheme(
+            app_id=params.get("app_id", ""),
+            scheme_id=params.get("scheme_id", ""),
+        )
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
+    if method == "workflow_add_documents":
+        raw_paths = params.get("file_paths")
+        if not isinstance(raw_paths, list):
+            raise ValueError("file_paths must be a list of paths.")
+        resolved_paths = [str(_workspace_file_path(p)) for p in raw_paths]
+        state, upload_res = _get_workflow_manager().add_documents(
+            app_id=params.get("app_id", ""),
+            file_paths=resolved_paths,
+        )
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {
+                "session": state.model_dump(mode="json"),
+                "upload": upload_res.model_dump(mode="json"),
+            },
+        }
+
+    if method == "workflow_validate":
+        state = _get_workflow_manager().validate_documents(app_id=params.get("app_id", ""))
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
+    if method == "workflow_execute":
+        state = _get_workflow_manager().execute_scheme(app_id=params.get("app_id", ""))
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
+    if method == "workflow_replace_document":
+        raw_path = params.get("file_path")
+        resolved_path = str(_workspace_file_path(raw_path))
+        state = _get_workflow_manager().replace_document(
+            app_id=params.get("app_id", ""),
+            new_file_path=resolved_path,
+            target_doc_id=params.get("target_doc_id"),
+            slot_id=params.get("slot_id"),
+            reaudit=bool(params.get("reaudit", True)),
+        )
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
+    if method == "workflow_get_session":
+        state = _get_workflow_manager().get_session(app_id=params.get("app_id", ""))
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"session": state.model_dump(mode="json")},
+        }
+
     raise ValueError("Unsupported sidecar method.")
 
 
@@ -292,6 +450,19 @@ def main() -> int:
             _write_frame(response)
             if request.get("method") == "shutdown":
                 return 0
+        except KeyError as exc:
+            request_id = request.get("id") if isinstance(request, dict) else None
+            _write_frame(
+                {
+                    "protocol": PROTOCOL_VERSION,
+                    "id": request_id,
+                    "ok": False,
+                    "error": {
+                        "code": "SESSION_EXPIRED",
+                        "message": f"Application session not found or expired ({exc}). Please start a new application.",
+                    },
+                }
+            )
         except Exception as exc:  # protocol boundary: never leak raw exception text to renderer
             exc_name = type(exc).__name__
             exc_msg = str(exc)

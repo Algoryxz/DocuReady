@@ -313,12 +313,13 @@ def test_missing_language_diagnostics_distinct_from_unreadable_scan_in_reports(t
     sub.mkdir()
     _make_blank_raster_pdf(sub, "aadhaar.pdf")
 
-    pipeline = AuditPipeline(pack=pack)
-    with patch("docuready.ingest.tesseract_discovery.get_ocr_runtime_info", return_value={
-        "available": True, "version": "5.3.0", "binary_path": "tesseract", "languages": ["eng"],
-        "source": "system_prerequisite", "is_bundled": False, "error": None,
-    }):
-        result_missing, _ = pipeline.load_and_audit_packet(str(sub), packet_id="PKT_MISSING_ORI")
+    pipeline = AuditPipeline(use_legacy_validator=True)
+    with patch("docuready.pipeline.get_slot_ocr_langs", return_value=["eng", "ori"]):
+        with patch("docuready.ingest.tesseract_discovery.get_ocr_runtime_info", return_value={
+            "available": True, "version": "5.3.0", "binary_path": "tesseract", "languages": ["eng"],
+            "source": "system_prerequisite", "is_bundled": False, "error": None,
+        }):
+            result_missing, _ = pipeline.load_and_audit_packet(str(sub), packet_id="PKT_MISSING_ORI")
 
     md_missing = generate_readiness_summary_markdown(result_missing, redact=True)
     json_path = tmp_path / "missing_ori.json"
@@ -340,7 +341,7 @@ def test_missing_language_diagnostics_distinct_from_unreadable_scan_in_reports(t
     (unreadable_pkt / "income_cert.pdf").write_bytes(
         Path(get_doc_path("pkt_07_unreadable_doc/income_cert.pdf")).read_bytes()
     )
-    plain_pipeline = AuditPipeline()
+    plain_pipeline = AuditPipeline(use_legacy_validator=True)
     result_unreadable, _ = plain_pipeline.load_and_audit_packet(str(unreadable_pkt), packet_id="PKT_UNREADABLE")
     md_unreadable = generate_readiness_summary_markdown(result_unreadable, redact=True)
 

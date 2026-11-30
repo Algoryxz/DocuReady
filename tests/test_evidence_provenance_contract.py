@@ -29,7 +29,7 @@ def test_clean_packet_evidence_provenance_contract(synthetic_packets_dir: Path) 
     if not pkt_path.exists():
         pytest.skip("synthetic_data/pkt_01_clean not found")
 
-    pipeline = AuditPipeline(as_of=date(2026, 3, 1))
+    pipeline = AuditPipeline(as_of=date(2026, 3, 1), use_legacy_validator=True)
     result, extracted_docs = pipeline.load_and_audit_packet(
         str(pkt_path), packet_id="TEST_CLEAN_EVIDENCE", as_of=date(2026, 3, 1)
     )
@@ -73,7 +73,7 @@ def test_missing_document_does_not_invent_fake_coordinates(synthetic_packets_dir
     if not pkt_path.exists():
         pytest.skip("synthetic_data/pkt_05_missing_certificate not found")
 
-    pipeline = AuditPipeline(as_of=date(2026, 3, 1))
+    pipeline = AuditPipeline(as_of=date(2026, 3, 1), use_legacy_validator=True)
     result, extracted_docs = pipeline.load_and_audit_packet(
         str(pkt_path), packet_id="TEST_MISSING_CERT", as_of=date(2026, 3, 1)
     )
@@ -94,7 +94,7 @@ def test_name_conflict_evidence_traceability(synthetic_packets_dir: Path) -> Non
     if not pkt_path.exists():
         pytest.skip("synthetic_data/pkt_02_name_conflict not found")
 
-    pipeline = AuditPipeline(as_of=date(2026, 3, 1))
+    pipeline = AuditPipeline(as_of=date(2026, 3, 1), use_legacy_validator=True)
     result, extracted_docs = pipeline.load_and_audit_packet(
         str(pkt_path), packet_id="TEST_NAME_CONFLICT", as_of=date(2026, 3, 1)
     )

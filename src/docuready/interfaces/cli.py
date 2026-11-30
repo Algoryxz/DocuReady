@@ -130,9 +130,19 @@ def main():
         help="Disable default redaction (requires explicit flag; emits privacy warning)",
     )
     audit_parser.add_argument(
+        "--pack",
+        default=None,
+        help="Path to a scheme pack directory to execute (defaults to built-in generic.demo pack)",
+    )
+    audit_parser.add_argument(
         "--ocr-pack",
         default=None,
-        help="Path to a scheme pack directory whose slot ocr_langs configure local OCR extraction only (does not switch validation rules)",
+        help="Deprecated alias for --pack: path to a scheme pack directory",
+    )
+    audit_parser.add_argument(
+        "--legacy-validator",
+        action="store_true",
+        help="Use legacy DocuReadyValidator instead of PackExecutionEngine",
     )
 
     # Benchmark command
@@ -166,15 +176,29 @@ def main():
     elif args.command == "audit":
         from docuready.pipeline import AuditPipeline
 
+        if args.legacy_validator and (args.pack is not None or args.ocr_pack is not None):
+            print(
+                "Error: --legacy-validator cannot be combined with --pack or --ocr-pack.",
+                file=sys.stderr,
+            )
+            sys.exit(int(ExitCode.USAGE_ERROR))
+        if args.pack is not None and args.ocr_pack is not None:
+            print(
+                "Error: Specify either --pack or --ocr-pack, not both.",
+                file=sys.stderr,
+            )
+            sys.exit(int(ExitCode.USAGE_ERROR))
+
+        pack_arg = args.pack if args.pack is not None else args.ocr_pack
         loaded_pack = None
-        if args.ocr_pack is not None:
+        if pack_arg is not None:
             from docuready.rules.lint import lint_pack
             from docuready.rules.loader import PackLoadError, load_pack
 
-            ocr_pack_path = Path(args.ocr_pack).resolve()
+            ocr_pack_path = Path(pack_arg).resolve()
             if not ocr_pack_path.exists() or not ocr_pack_path.is_dir():
                 print(
-                    f"Error: OCR pack directory '{args.ocr_pack}' not found.",
+                    f"Error: OCR pack directory '{pack_arg}' not found.",
                     file=sys.stderr,
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
@@ -183,7 +207,7 @@ def main():
             if not lint_res.is_valid:
                 err_details = "; ".join(str(e) for e in lint_res.errors)
                 print(
-                    f"Error: Invalid OCR pack '{args.ocr_pack}': {err_details}",
+                    f"Error: Invalid OCR pack '{pack_arg}': {err_details}",
                     file=sys.stderr,
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
@@ -192,12 +216,17 @@ def main():
                 loaded_pack, _ = load_pack(ocr_pack_path)
             except (PackLoadError, ValueError) as exc:
                 print(
-                    f"Error: Failed to load OCR pack '{args.ocr_pack}': {exc}",
+                    f"Error: Failed to load OCR pack '{pack_arg}': {exc}",
                     file=sys.stderr,
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
-        pipeline = AuditPipeline(pack=loaded_pack) if loaded_pack is not None else AuditPipeline()
+        if args.legacy_validator:
+            pipeline = AuditPipeline(use_legacy_validator=True)
+        elif loaded_pack is not None:
+            pipeline = AuditPipeline(pack=loaded_pack)
+        else:
+            pipeline = AuditPipeline()
         packet_path = Path(args.packet_dir).resolve()
         if not packet_path.exists() or not packet_path.is_dir():
             print(f"Error: Directory '{args.packet_dir}' not found.", file=sys.stderr)

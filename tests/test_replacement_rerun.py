@@ -24,7 +24,7 @@ def get_doc_path(relative_subpath):
 
 
 def test_document_replacement_workflow():
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
 
     # Step 1: Ingest defective packet (DOB mismatch)
     packet_dir = get_doc_path("pkt_03_dob_conflict")

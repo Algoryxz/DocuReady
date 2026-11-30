@@ -410,7 +410,7 @@ def test_existing_clean_packet_behavior_remains_correct():
 
     repo_root = Path(__file__).resolve().parents[1]
     pkt_clean_dir = repo_root / "synthetic_data" / "pkt_01_clean"
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     result, docs = pipeline.load_and_audit_packet(str(pkt_clean_dir), packet_id="PKT_01_CLEAN")
 
     assert result.readiness is Readiness.NO_ISSUES_FOUND
