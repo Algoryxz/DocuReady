@@ -85,7 +85,9 @@ class AuditPipeline:
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
         self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
-        self._latest_duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None
+        self._audit_doc_fingerprints: Dict[
+            str, tuple[frozenset[tuple[DocumentType, str]], Dict[DocumentType, List[str]]]
+        ] = {}
 
         if use_legacy_validator or scheme_config is not None:
             if not use_legacy_validator and scheme_config is not None:
@@ -176,8 +178,6 @@ class AuditPipeline:
         logger.info("Extracted %d documents for packet %s", len(extracted_docs), pid)
         generation_ts = datetime.now().isoformat()
         duplicate_slots = {k: v for k, v in slot_files.items() if len(v) > 1}
-        self._last_duplicate_slots[pid] = duplicate_slots
-        self._latest_duplicate_slots = duplicate_slots
         if self.execution_mode == "pack" and self.engine is not None:
             audit_result = self.engine.validate_packet(
                 pid,
@@ -194,6 +194,8 @@ class AuditPipeline:
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
 
+        self._record_duplicate_slots(pid, extracted_docs, duplicate_slots)
+
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
         logger.info(
@@ -205,6 +207,37 @@ class AuditPipeline:
 
         return audit_result, extracted_docs
 
+    @staticmethod
+    def _doc_fingerprint(docs: Dict[DocumentType, ExtractedDocument]) -> frozenset[tuple[DocumentType, str]]:
+        return frozenset((dt, getattr(doc, "file_path", "") or "") for dt, doc in docs.items())
+
+    def _record_duplicate_slots(
+        self,
+        pid: str,
+        docs: Dict[DocumentType, ExtractedDocument],
+        duplicate_slots: Dict[DocumentType, List[str]],
+    ) -> None:
+        copied = {k: list(v) for k, v in duplicate_slots.items()}
+        self._last_duplicate_slots[pid] = copied
+        self._audit_doc_fingerprints[pid] = (self._doc_fingerprint(docs), copied)
+
+    def _resolve_source_duplicate_slots(
+        self,
+        current_docs: Dict[DocumentType, ExtractedDocument],
+        packet_id: str,
+        source_packet_id: Optional[str],
+    ) -> Dict[DocumentType, List[str]]:
+        if source_packet_id is not None and source_packet_id in self._last_duplicate_slots:
+            return {k: list(v) for k, v in self._last_duplicate_slots[source_packet_id].items()}
+        if packet_id in self._last_duplicate_slots:
+            return {k: list(v) for k, v in self._last_duplicate_slots[packet_id].items()}
+        target_fp = self._doc_fingerprint(current_docs)
+        if target_fp:
+            for fp, dup_map in reversed(list(self._audit_doc_fingerprints.values())):
+                if fp == target_fp:
+                    return {k: list(v) for k, v in dup_map.items()}
+        return {}
+
     def replace_document_and_reaudit(
         self,
         current_docs: Dict[DocumentType, ExtractedDocument],
@@ -215,6 +248,7 @@ class AuditPipeline:
         audit_date: Optional[date] = None,
         duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        source_packet_id: Optional[str] = None,
     ) -> Tuple_Audit:
         """
         Replaces a specific document in current_docs with replacement_file_path and reruns the audit.
@@ -237,14 +271,11 @@ class AuditPipeline:
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
 
-        effective_duplicates = duplicate_slots
-        if effective_duplicates is None:
-            effective_duplicates = self._last_duplicate_slots.get(
-                packet_id, self._latest_duplicate_slots
-            )
-        if effective_duplicates is not None:
-            self._last_duplicate_slots[packet_id] = effective_duplicates
-            self._latest_duplicate_slots = effective_duplicates
+        effective_duplicates = (
+            {k: list(v) for k, v in duplicate_slots.items()}
+            if duplicate_slots is not None
+            else self._resolve_source_duplicate_slots(current_docs, packet_id, source_packet_id)
+        )
 
         generation_ts = datetime.now().isoformat()
         if self.execution_mode == "pack" and self.engine is not None:
@@ -262,6 +293,8 @@ class AuditPipeline:
 
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
+
+        self._record_duplicate_slots(packet_id, new_docs, effective_duplicates)
 
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)

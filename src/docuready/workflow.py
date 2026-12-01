@@ -13,6 +13,7 @@ stale-result invalidation, and re-audit execution.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -329,6 +330,12 @@ class ApplicantWorkflowManager:
             else Path(tempfile.mkdtemp(prefix="docuready-wf-"))
         )
         self.base_workspace.mkdir(parents=True, exist_ok=True)
+        if self._owns_base_workspace:
+            marker = self.base_workspace / ".docuready-sidecar-owner.json"
+            marker.write_text(
+                json.dumps({"pid": os.getpid(), "managed": True}),
+                encoding="utf-8",
+            )
         self._sessions: Dict[str, _SessionRecord] = {}
 
     def cleanup_owned_workspace(self) -> bool:
@@ -337,7 +344,7 @@ class ApplicantWorkflowManager:
         if not self._owns_base_workspace:
             return False
         if self.base_workspace.exists():
-            shutil.rmtree(self.base_workspace, ignore_errors=True)
+            shutil.rmtree(self.base_workspace)
         return True
 
     def _require_session(self, app_id: str) -> _SessionRecord:
@@ -540,10 +547,9 @@ class ApplicantWorkflowManager:
             raise
         except Exception as exc:
             rec.state.as_of = prev_as_of
-            if effective_as_of != prev_as_of:
-                rec.state.audit_result = None
-                rec.state.slot_statuses = []
-                rec.state.audit_stale = True
+            rec.state.audit_result = prev_audit_result
+            rec.state.slot_statuses = prev_slot_statuses
+            rec.state.audit_stale = prev_audit_stale
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = str(exc)
             raise
@@ -705,14 +711,14 @@ class ApplicantWorkflowManager:
         temp_staged = staging_dir / f"{uuid.uuid4().hex}_{resolved_src.name}"
 
         new_doc_id = f"doc-{uuid.uuid4().hex[:12]}"
-        other_active_names = {
-            d.stored_name
+        other_active_lower_names = {
+            d.stored_name.lower()
             for d in rec.state.documents
             if d.state == DocumentLifecycleState.ACTIVE and d.doc_id != target_doc.doc_id
         }
         new_stored_name = (
             resolved_src.name
-            if resolved_src.name not in other_active_names
+            if resolved_src.name.lower() not in other_active_lower_names
             else f"{new_doc_id}_{resolved_src.name}"
         )
 
@@ -836,3 +842,63 @@ class ApplicantWorkflowManager:
         rec.state.stage = WorkflowStage.REVIEW_REQUIRED if has_review else WorkflowStage.RESULTS_AVAILABLE
         rec.state.last_error = None
         return rec.state.model_copy(deep=True)
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if a process with the given PID is currently running."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
+    """Remove orphaned manager-owned docuready-wf-* temp workspaces from dead processes."""
+    root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for candidate in root.iterdir():
+        if not candidate.is_dir() or not candidate.name.startswith("docuready-wf-"):
+            continue
+        marker = candidate / ".docuready-sidecar-owner.json"
+        if not marker.is_file():
+            continue
+        try:
+            meta = json.loads(marker.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(meta, dict) or meta.get("managed") is not True:
+            continue
+        pid = meta.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or _is_pid_alive(pid):
+            continue
+        try:
+            shutil.rmtree(candidate)
+            removed += 1
+        except OSError as exc:
+            logger.warning("Failed to remove orphaned workflow workspace %s: %s", candidate.name, exc)
+    return removed

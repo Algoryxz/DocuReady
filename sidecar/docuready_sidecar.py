@@ -102,8 +102,10 @@ def _signal_target_cancel(target_id: Any, target_req_id: Any = None) -> bool:
         return False
     clean_target = target_id.strip()
     with _ACTIVE_LOCK:
-        if isinstance(target_req_id, str) and target_req_id.strip():
-            entry = _OPERATIONS_BY_REQ_ID.get(target_req_id.strip())
+        if target_req_id is not None:
+            if not isinstance(target_req_id, str) or not target_req_id.strip():
+                return False
+            entry = _OPERATIONS_BY_REQ_ID.get(target_req_id)
             if entry is not None and entry[0] == clean_target:
                 entry[1].set()
                 return True
@@ -260,6 +262,7 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
 
     if method == "cancel_audit":
         target_id = params.get("target_id")
+        has_req_id = "request_id" in params and params["request_id"] is not None
         target_req_id = params.get("request_id")
         if not isinstance(target_id, str) or not target_id.strip():
             return {
@@ -269,6 +272,16 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
                 "error": {
                     "code": "INVALID_REQUEST",
                     "message": "A cancellation target_id is required.",
+                },
+            }
+        if has_req_id and (not isinstance(target_req_id, str) or not target_req_id.strip()):
+            return {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": "INVALID_REQUEST",
+                    "message": "A non-empty string request_id is required when provided.",
                 },
             }
         if not _signal_target_cancel(target_id, target_req_id):
@@ -631,6 +644,9 @@ def _validate_envelope_for_reader(request: Any) -> Optional[str]:
     req_id = request.get("id")
     if not isinstance(req_id, str) or not req_id or len(req_id) > 128:
         return "INVALID_REQUEST"
+    method = request.get("method")
+    if not isinstance(method, str) or not method:
+        return "INVALID_REQUEST"
     if request.get("protocol") != PROTOCOL_VERSION:
         return "INVALID_PROTOCOL_VERSION"
     if not isinstance(request.get("params", {}), dict):
@@ -772,6 +788,15 @@ def main() -> int:
     import docuready.ingest.tesseract_discovery  # noqa: F401
     import docuready.pipeline  # noqa: F401
     import docuready.workflow  # noqa: F401
+
+    try:
+        docuready.workflow.cleanup_orphaned_owned_workspaces()
+    except Exception as exc:
+        print(
+            f"sidecar orphan workspace cleanup failed ({type(exc).__name__}): {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     reader = threading.Thread(target=_reader_loop, name="docuready-sidecar-reader", daemon=True)
     reader.start()
