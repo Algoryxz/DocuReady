@@ -14,9 +14,14 @@ from docuready.domain.models import (
     DEMO_SNAPSHOT_DISCLAIMER_TITLE,
 )
 from docuready.domain.enums import Status
-from docuready.report.redact import redact_text_pii, redact_audit_result_dict
+from docuready.report.redact import (
+    redact_text_pii,
+    redact_audit_result_dict,
+    redact_noncanonical_filenames,
+)
 
-_sanitize_message = redact_text_pii
+def _sanitize_message(text: str) -> str:
+    return redact_noncanonical_filenames(redact_text_pii(text))
 
 
 def export_audit_report_json(

@@ -116,7 +116,7 @@ def test_workflow_add_documents_restores_stage_when_staging_mkdir_fails(tmp_path
     orig_mkdir = Path.mkdir
 
     def _fail_staging_mkdir(self_path: Path, *args, **kwargs):
-        if self_path.name == ".staging":
+        if self_path.name == ".staging" or self_path.parent.name == ".staging":
             raise OSError("cannot create .staging")
         return orig_mkdir(self_path, *args, **kwargs)
 

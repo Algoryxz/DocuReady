@@ -139,3 +139,72 @@ def test_replace_document_and_reaudit_updates_duplicate_slot_filenames(tmp_path:
     assert "income_cert_v2.pdf" in dup_finding.message
     assert "income_cert_dup.pdf" in dup_finding.message
     assert "income_cert.pdf" not in dup_finding.message
+
+
+def test_redact_exports_scrub_applicant_filenames_in_duplicate_messages_and_reasons(tmp_path: Path) -> None:
+    from datetime import date
+    from docuready.pipeline import AuditPipeline
+    from docuready.report.exporter import export_audit_report_json, generate_readiness_summary_markdown
+    from docuready.report.redact import redact_audit_result_dict
+
+    repo_root = Path(__file__).resolve().parents[1]
+    pkt_src = repo_root / "synthetic_data" / "pkt_01_clean"
+    pkt_dir = tmp_path / "pii_dup_pkt"
+    pkt_dir.mkdir()
+    for p in pkt_src.glob("*.pdf"):
+        if p.name != "income_cert.pdf":
+            shutil.copy2(p, pkt_dir / p.name)
+    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "alice_sharma_income_2026.pdf")
+    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "alice_sharma_income_copy.pdf")
+
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    audit, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_PII_DUP")
+
+    redacted_dict = redact_audit_result_dict(audit.to_public_dict(canonical=True))
+    json_path = tmp_path / "redacted.json"
+    export_audit_report_json(audit, str(json_path), redact=True, canonical=True)
+    json_text = json_path.read_text(encoding="utf-8")
+    md_text = generate_readiness_summary_markdown(audit, redact=True, canonical=True)
+
+    for payload in (str(redacted_dict), json_text, md_text):
+        assert "alice_sharma_income_2026.pdf" not in payload
+        assert "alice_sharma_income_copy.pdf" not in payload
+        assert "alice_sharma" not in payload.lower()
+
+
+def test_compare_names_mixed_script_tokens_return_review() -> None:
+    from docuready.normalize.normalizer import compare_names
+
+    mixed = compare_names("राम DAS", "RAM दास")
+    assert mixed["status"] == "REVIEW"
+    assert mixed["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
+
+    conflict = compare_names("Aarav Sharma", "Rohan Verma")
+    assert conflict["status"] == "FAIL"
+
+
+def test_cleanup_owned_workspace_preserves_owner_marker_on_partial_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = ApplicantWorkflowManager(base_workspace=None)
+    app_pdf = mgr.base_workspace / "locked_applicant.pdf"
+    app_pdf.write_bytes(b"%PDF-1.4\n%locked\n")
+    marker = mgr.base_workspace / ".docuready-sidecar-owner.json"
+    assert marker.is_file()
+
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, *args, **kwargs):
+        if self == app_pdf:
+            raise PermissionError("locked applicant file")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    with pytest.raises(PermissionError):
+        mgr.cleanup_owned_workspace()
+
+    # Marker must still exist so future orphan sweeps can retry
+    assert marker.is_file()
+    monkeypatch.undo()
+    assert mgr.cleanup_owned_workspace() is True
+    assert not mgr.base_workspace.exists()

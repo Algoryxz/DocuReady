@@ -694,6 +694,10 @@ export class IpcHandlerRegistry {
         }
       }
     });
+
+    this.sidecarManager.on("sidecar-exited", () => {
+      this.workspaceManager.releaseAllPendingReservations?.();
+    });
   }
 
   private generateMarkdownReport(result: RedactedAuditResult): string {

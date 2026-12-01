@@ -185,6 +185,8 @@ def compare_names(n1: str, n2: str) -> Dict[str, Any]:
 
     scripts1 = _script_set(s1)
     scripts2 = _script_set(s2)
+    toks1 = s1.split()
+    toks2 = s2.split()
     if scripts1 and scripts2 and scripts1 != scripts2:
         return {
             "grade": MatchGrade.AMBIGUOUS,
@@ -195,8 +197,23 @@ def compare_names(n1: str, n2: str) -> Dict[str, Any]:
             "notes": f"Names use different scripts ({'+'.join(sorted(scripts1))} vs {'+'.join(sorted(scripts2))}); requires human review"
         }
 
-    toks1 = s1.split()
-    toks2 = s2.split()
+    # Mixed-script names sharing the same script set (e.g. 'राम DAS' vs 'RAM दास')
+    if len(scripts1) > 1 or len(scripts2) > 1:
+        unmatched1 = [t for t in toks1 if t not in set(toks2)]
+        unmatched2 = [t for t in toks2 if t not in set(toks1)]
+        if unmatched1 and unmatched2 and any(
+            _script_set(t1) != _script_set(t2)
+            for t1, t2 in zip(toks1, toks2)
+            if _script_set(t1) and _script_set(t2)
+        ):
+            return {
+                "grade": MatchGrade.AMBIGUOUS,
+                "match_grade": MatchGrade.AMBIGUOUS,
+                "status": "REVIEW",
+                "type": "CROSS_SCRIPT_TRANSLITERATION_REVIEW",
+                "similarity": 0.0,
+                "notes": "Unmatched name tokens use different scripts; requires human review"
+            }
 
     # One side single token check (e.g. 'Aarav' vs 'Aarav Sharma')
     if (len(toks1) == 1 or len(toks2) == 1) and not (len(toks1) == 1 and len(toks2) == 1):

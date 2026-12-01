@@ -57,6 +57,7 @@ function App(): React.JSX.Element {
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
   const [desktopDocIdByBackendDocId, setDesktopDocIdByBackendDocId] = useState<Record<string, string>>({});
   const [isRefreshingSession, setIsRefreshingSession] = useState<boolean>(false);
+  const [isStartingSession, setIsStartingSession] = useState<boolean>(true);
   const sessionGenerationRef = useRef<number>(0);
   const documentsRef = useRef<DocumentDescriptor[]>(documents);
   documentsRef.current = documents;
@@ -99,6 +100,9 @@ function App(): React.JSX.Element {
         .catch((err) => {
           setWorkflowStage("RECOVERABLE_ERROR");
           setErrorMessage(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          setIsStartingSession(false);
         });
 
       // Subscribe to progress events
@@ -638,6 +642,7 @@ function App(): React.JSX.Element {
     try {
       await window.docureadyDesktop.clearSession();
       sessionGenerationRef.current += 1;
+      setIsRefreshingSession(false);
       setDocuments([]);
       setCurrentPacket(null);
       setAppSession(null);
@@ -779,7 +784,7 @@ function App(): React.JSX.Element {
                 setWorkflowStage(documents.length > 0 ? "READY_FOR_VALIDATION" : "SCHEME_SELECTED");
               }
             }}
-            disabled={auditStatus === "running"}
+            disabled={auditStatus === "running" || isStartingSession || isRefreshingSession}
           >
             {schemes.length > 0 ? (
               schemes.map((s) => (
@@ -817,7 +822,7 @@ function App(): React.JSX.Element {
             className="btn btn-primary btn-block"
             type="button"
             onClick={handleSelectDocuments}
-            disabled={auditStatus === "running" || isRefreshingSession}
+            disabled={auditStatus === "running" || isRefreshingSession || isStartingSession}
           >
             + Add Documents
           </button>

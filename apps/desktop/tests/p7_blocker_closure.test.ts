@@ -400,3 +400,97 @@ test("P8: WorkspaceManager.registerDocument assigns a new ID when file content c
   assert.ok(d2);
   assert.notStrictEqual(d2.id, d1.id);
 });
+
+test("P8.1: WorkspaceManager prevents stagedName/docRef collision and rejects stale modified file reads", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p81-ws-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  await ws.initialize();
+
+  const dir1 = path.join(tmpWs, "d1");
+  const dir2 = path.join(tmpWs, "d2");
+  const dir3 = path.join(tmpWs, "d3");
+  await fs.mkdir(dir1, { recursive: true });
+  await fs.mkdir(dir2, { recursive: true });
+  await fs.mkdir(dir3, { recursive: true });
+
+  const f1 = path.join(dir1, "marksheet.pdf");
+  const f2 = path.join(dir2, "marksheet.pdf");
+  await fs.writeFile(f1, "%PDF-1.4\n%1\n");
+  await fs.writeFile(f2, "%PDF-1.4\n%2\n");
+  const d1 = await ws.registerDocument(f1);
+  const d2 = await ws.registerDocument(f2);
+  assert.ok(d1 && d2);
+  const stored2 = ws.getStoredDocument(d2.id)!;
+
+  // File 3 literally named with d2's generated stagedName -> must NOT collide
+  const f3 = path.join(dir3, stored2.stagedName);
+  await fs.writeFile(f3, "%PDF-1.4\n%3\n");
+  const d3 = await ws.registerDocument(f3);
+  assert.ok(d3);
+  assert.notStrictEqual(ws.getStoredDocument(d3.id)!.stagedName, stored2.stagedName);
+  assert.notStrictEqual(d3.docRef, d2.docRef);
+
+  // Modifying f1 on disk after registration must fail getDocumentContent and stageWorkflowDocuments
+  await fs.writeFile(f1, "%PDF-1.4\n%tampered\n");
+  assert.strictEqual(await ws.getDocumentContent(d1.id), null);
+  await assert.rejects(
+    ws.stageWorkflowDocuments("app-aaaaaaaaaaaa", [d1.id]),
+    /changed on disk/i
+  );
+});
+
+test("P8.1: confirmed sidecar exit releases unconfirmed pending reservations", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p81-exit-rel-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  await ws.initialize();
+  const f = path.join(tmpWs, "doc.pdf");
+  await fs.writeFile(f, "%PDF-1.4\n%doc\n");
+  const doc = await ws.registerDocument(f);
+  assert.ok(doc);
+
+  const mockSidecarPath = path.join(tmpWs, "mock_exit_rel.py");
+  await fs.writeFile(
+    mockSidecarPath,
+    [
+      "import json, os, sys",
+      "for line in sys.stdin:",
+      "    req = json.loads(line.strip())",
+      "    if req.get('method') == 'workflow_add_documents':",
+      "        os._exit(1)"
+    ].join("\n"),
+    "utf-8"
+  );
+
+  const prevPython = process.env.PYTHON_EXECUTABLE;
+  const siblingVenvPy = path.resolve(__dirname, "../../../..", "DocuReady/.venv/Scripts/python.exe");
+  try {
+    await fs.access(siblingVenvPy);
+    process.env.PYTHON_EXECUTABLE = siblingVenvPy;
+  } catch {
+    // default
+  }
+
+  const sidecar = new SidecarManager(tmpWs, mockSidecarPath);
+  try {
+    ipcHandlers.clear();
+    new IpcHandlerRegistry(ws, sidecar, false).registerAll();
+    await sidecar.start();
+    const addHandler = ipcHandlers.get("workflow:add-documents")!;
+
+    await assert.rejects(
+      addHandler(trustedEvent, { appId: "app-aaaaaaaaaaaa", documentIds: [doc.id] })
+    );
+
+    // Sidecar exited -> pending reservation must be released so appB can stage
+    const stagedB = await ws.stageWorkflowDocuments("app-bbbbbbbbbbbb", [doc.id]);
+    await stagedB.cleanup();
+  } finally {
+    await sidecar.shutdown().catch(() => {});
+    if (prevPython === undefined) delete process.env.PYTHON_EXECUTABLE;
+    else process.env.PYTHON_EXECUTABLE = prevPython;
+  }
+});

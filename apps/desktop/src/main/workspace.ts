@@ -133,12 +133,21 @@ export class WorkspaceManager {
 
     const id = `doc-${crypto.randomUUID()}`;
     const sanitizedName = path.basename(resolvedPath).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const hasNameCollision = Array.from(this.documents.values()).some(
-      (d) => d.name.toLowerCase() === sanitizedName.toLowerCase()
-    );
+    const reservedLower = new Set<string>();
+    for (const d of this.documents.values()) {
+      reservedLower.add(d.name.toLowerCase());
+      reservedLower.add(d.stagedName.toLowerCase());
+    }
     const ext = path.extname(sanitizedName);
     const base = path.basename(sanitizedName, ext);
-    const stagedName = hasNameCollision ? `${base}_${id}${ext}` : sanitizedName;
+    let stagedName = sanitizedName;
+    if (reservedLower.has(stagedName.toLowerCase())) {
+      stagedName = `${base}_${id}${ext}`;
+      let suffix = 1;
+      while (reservedLower.has(stagedName.toLowerCase())) {
+        stagedName = `${base}_${id}_${suffix++}${ext}`;
+      }
+    }
     const docRef = `doc-ref-${crypto.createHash("sha256").update(stagedName, "utf-8").digest("hex").slice(0, 12)}`;
 
     const stored: StoredDocument = {
@@ -266,6 +275,13 @@ export class WorkspaceManager {
         if (!sigCheck.valid) {
           throw new Error(`File '${doc.name}' has an invalid signature or unsupported format.`);
         }
+        const sourceBytes = await fs.readFile(resolvedSource);
+        if (doc.sha256) {
+          const actualSha = crypto.createHash("sha256").update(sourceBytes).digest("hex");
+          if (actualSha !== doc.sha256) {
+            throw new Error(`File '${doc.name}' changed on disk after registration; please re-select it.`);
+          }
+        }
 
         let filename = doc.stagedName || doc.name;
         if (seenNames.has(filename.toLowerCase())) {
@@ -335,9 +351,23 @@ export class WorkspaceManager {
     }
 
     try {
-      return await fs.readFile(targetDoc.originalPath);
+      const buf = await fs.readFile(targetDoc.originalPath);
+      if (targetDoc.sha256) {
+        const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+        if (actualSha !== targetDoc.sha256) {
+          return null;
+        }
+      }
+      return buf;
     } catch {
       return null;
+    }
+  }
+
+  public releaseAllPendingReservations(): void {
+    for (const doc of this.documents.values()) {
+      doc.pendingClaimAppId = null;
+      doc.pendingClaimTokens?.clear();
     }
   }
 

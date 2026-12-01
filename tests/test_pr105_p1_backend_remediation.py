@@ -368,6 +368,7 @@ def test_workflow_cleanup_owned_workspace_and_orphan_recovery(tmp_path: Path) ->
 
     # 3. Cleanup failure is NOT suppressed
     fail_mgr = ApplicantWorkflowManager(base_workspace=None)
+    fail_mgr.start_application("generic.demo")
     try:
         with patch.object(shutil, "rmtree", side_effect=PermissionError("locked")):
             with pytest.raises(PermissionError, match="locked"):

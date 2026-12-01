@@ -536,6 +536,8 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
         }
 
     if method == "workflow_replace_document":
+        from docuready.pipeline import AuditCancelledError
+
         raw_path = params.get("file_path")
         resolved_path = str(_workspace_file_path(raw_path))
         app_id = params.get("app_id", "")

@@ -347,7 +347,7 @@ class ApplicantWorkflowManager:
         if not self._owns_base_workspace:
             return False
         if self.base_workspace.exists():
-            shutil.rmtree(self.base_workspace)
+            _remove_owned_workspace_dir(self.base_workspace)
         return True
 
     def clear_sessions(self) -> int:
@@ -455,10 +455,11 @@ class ApplicantWorkflowManager:
             for d in rec.state.documents
             if d.state == DocumentLifecycleState.ACTIVE
         }
-        staging_dir = rec.workspace_dir / ".staging"
+        staging_dir = rec.workspace_dir / ".staging" / uuid.uuid4().hex[:12]
         batch_lower_names = set(active_lower_names)
         prepared: List[tuple[Path, Path, Path, str, int]] = []
         committed_dests: List[Path] = []
+        files_committed = False
 
         try:
             staging_dir.mkdir(parents=True, exist_ok=True)
@@ -525,24 +526,47 @@ class ApplicantWorkflowManager:
                 accepted.append(p.name)
 
             if accepted:
+                files_committed = True
                 _refresh_staged_documents(rec)
                 rec.state.audit_result = None
                 rec.state.slot_statuses = []
                 rec.state.audit_stale = False
-        except Exception:
+        except Exception as upload_exc:
+            rollback_failed = False
             for dest in committed_dests:
                 if dest.exists():
-                    dest.unlink(missing_ok=True)
-            rec.state.stage = prev_stage
-            rec.state.last_error = prev_last_error
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError as unlink_exc:
+                        rollback_failed = True
+                        logger.warning("Failed to roll back committed file %s: %s", dest.name, unlink_exc)
+            if rollback_failed:
+                rec.repair_required = True
+                rec.state.audit_result = None
+                rec.state.slot_statuses = []
+                rec.state.audit_stale = True
+                rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
+                rec.state.last_error = f"Upload rollback failed; session requires reset: {upload_exc}"
+            else:
+                rec.state.stage = prev_stage
+                rec.state.last_error = prev_last_error
             raise
         finally:
             for _p, temp_staged, _dest, _h, _s in prepared:
                 if temp_staged.exists():
-                    temp_staged.unlink(missing_ok=True)
-            for item in staging_dir.glob("*"):
-                if item.is_file():
-                    item.unlink(missing_ok=True)
+                    try:
+                        temp_staged.unlink(missing_ok=True)
+                    except OSError as exc:
+                        if not files_committed:
+                            raise
+                        logger.warning("Best-effort staging file cleanup failed for %s: %s", temp_staged.name, exc)
+            if staging_dir.exists():
+                try:
+                    shutil.rmtree(staging_dir)
+                except OSError as exc:
+                    if not files_committed:
+                        raise
+                    logger.warning("Best-effort staging dir cleanup failed for %s: %s", staging_dir.name, exc)
 
         _refresh_staged_documents(rec)
         if rec.state.staged_documents:
@@ -964,6 +988,21 @@ def _is_pid_alive(pid: int) -> Optional[bool]:
     return True
 
 
+def _remove_owned_workspace_dir(ws_dir: Path) -> None:
+    """Remove applicant files before the owner marker so partial failures remain discoverable."""
+    marker = ws_dir / ".docuready-sidecar-owner.json"
+    for child in list(ws_dir.iterdir()):
+        if child == marker:
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    if marker.exists():
+        marker.unlink()
+    ws_dir.rmdir()
+
+
 def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
     """Remove orphaned manager-owned docuready-wf-* temp workspaces from confirmed-dead processes."""
     root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
@@ -992,7 +1031,7 @@ def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
                 logger.warning("Preserving workspace %s because owner PID %s liveness is unknown", candidate.name, pid)
             continue
         try:
-            shutil.rmtree(candidate)
+            _remove_owned_workspace_dir(candidate)
             removed += 1
         except OSError as exc:
             logger.warning("Failed to remove orphaned workflow workspace %s: %s", candidate.name, exc)
