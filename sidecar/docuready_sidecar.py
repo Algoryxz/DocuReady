@@ -269,7 +269,7 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
 
     if method == "cancel_audit":
         target_id = params.get("target_id")
-        has_req_id = "request_id" in params and params["request_id"] is not None
+        has_req_id = "request_id" in params
         target_req_id = params.get("request_id")
         if not isinstance(target_id, str) or not target_id.strip():
             return {

@@ -121,17 +121,33 @@ def test_pipeline_duplicate_slots_transactional_and_isolated(tmp_path: Path) -> 
     assert dup_rem.state.value == "DUPLICATE"
     assert len(dup_rem.duplicate_documents) == 2
 
-    # 5. Re-audit of B must still have no duplicates (A's state must not leak into B)
+    # 5. Reusing A's output ID must not override B's empty duplicate map.
     reaudit_b, _ = pipeline.replace_document_and_reaudit(
         current_docs=docs_b,
         replacement_file_path=str(new_app_a),
         doc_type=DocumentType.APPLICATION_FORM,
-        packet_id="REMEDIATED_B",
+        packet_id="PKT_A",
         as_of=date(2024, 10, 1),
     )
     slot_rem_b = next(s for s in reaudit_b.slot_statuses if s.slot_id == "income_certificate")
     assert slot_rem_b.state.value != "DUPLICATE"
     assert slot_rem_b.duplicate_documents == []
+
+    # 6. A later audit at the same paths must not change the source audit's metadata.
+    (pkt_a / "income_cert_extra.pdf").unlink()
+    pipeline.load_and_audit_packet(pkt_a, packet_id="PKT_A")
+    older_a, _ = pipeline.replace_document_and_reaudit(
+        docs_a, str(new_app_a), DocumentType.APPLICATION_FORM,
+    )
+    older_slot = next(s for s in older_a.slot_statuses if s.slot_id == "income_certificate")
+    assert older_slot.state.value == "DUPLICATE"
+
+    cleared_a, _ = pipeline.replace_document_and_reaudit(
+        docs_a, str(new_app_a), DocumentType.APPLICATION_FORM, duplicate_slots={},
+    )
+    cleared_slot = next(s for s in cleared_a.slot_statuses if s.slot_id == "income_certificate")
+    assert cleared_slot.state.value != "DUPLICATE"
+    assert cleared_slot.duplicate_documents == []
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +255,7 @@ def test_sidecar_cancel_rejects_invalid_request_id_and_preserves_other_ops() -> 
     ev1 = sc._register_operation("req-1", "app-111111111111")
     ev2 = sc._register_operation("req-2", "app-111111111111")
     try:
-        for bad_req_id in ("", "   ", 123, ["req-1"]):
+        for bad_req_id in (None, "", "   ", 123, ["req-1"]):
             res = sc._handle({
                 "protocol": 1,
                 "id": "c-bad",
@@ -250,6 +266,17 @@ def test_sidecar_cancel_rejects_invalid_request_id_and_preserves_other_ops() -> 
             assert res["error"]["code"] == "INVALID_REQUEST"
             assert not ev1.is_set()
             assert not ev2.is_set()
+
+        res_unmatched = sc._handle({
+            "protocol": 1,
+            "id": "c-unmatched",
+            "method": "cancel_audit",
+            "params": {"target_id": "app-111111111111", "request_id": " req-1 "},
+        })
+        assert res_unmatched["ok"] is False
+        assert res_unmatched["error"]["code"] == "NO_ACTIVE_AUDIT"
+        assert not ev1.is_set()
+        assert not ev2.is_set()
 
         # Valid request_id cancels ONLY req-1
         res_ok = sc._handle({
