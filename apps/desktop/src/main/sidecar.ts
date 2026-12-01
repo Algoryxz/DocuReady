@@ -827,7 +827,7 @@ export class SidecarManager extends EventEmitter {
         const res = await this.sendRequest(
           "cancel_audit",
           { target_id: targetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
-          3000
+          5000
         );
         if (res.ok && res.result?.cancelled) {
           cooperativeOk = true;

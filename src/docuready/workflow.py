@@ -214,6 +214,7 @@ class _SessionRecord:
         self.state = state
         self.workspace_dir = workspace_dir
         self.packs_root = packs_root
+        self.repair_required = False
 
 
 _STEM_TO_DOC_TYPE: Dict[str, DocumentType] = {
@@ -382,6 +383,15 @@ class ApplicantWorkflowManager:
             raise KeyError(f"Application session '{app_id}' not found.")
         return self._sessions[app_id]
 
+    def _require_usable_session(self, app_id: str) -> _SessionRecord:
+        rec = self._require_session(app_id)
+        if rec.repair_required:
+            raise RuntimeError(
+                rec.state.last_error
+                or "Session workspace is in a repair-required state and must be reset."
+            )
+        return rec
+
     def get_session(self, app_id: str) -> ApplicantSessionState:
         return self._require_session(app_id).state.model_copy(deep=True)
 
@@ -409,7 +419,7 @@ class ApplicantWorkflowManager:
         return state.model_copy(deep=True)
 
     def select_scheme(self, app_id: str, scheme_id: str) -> ApplicantSessionState:
-        rec = self._require_session(app_id)
+        rec = self._require_usable_session(app_id)
         meta = get_scheme_metadata(scheme_id, packs_root=rec.packs_root)
         rec.state.scheme_id = meta.scheme_id
         rec.state.scheme_metadata = meta
@@ -433,7 +443,7 @@ class ApplicantWorkflowManager:
     def add_documents(
         self, app_id: str, file_paths: List[str]
     ) -> tuple[ApplicantSessionState, UploadResult]:
-        rec = self._require_session(app_id)
+        rec = self._require_usable_session(app_id)
         prev_stage = rec.state.stage
         prev_last_error = rec.state.last_error
         rec.state.stage = WorkflowStage.DOCUMENTS_BEING_ADDED
@@ -572,7 +582,7 @@ class ApplicantWorkflowManager:
         as_of: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
-        rec = self._require_session(app_id)
+        rec = self._require_usable_session(app_id)
         prev_as_of = rec.state.as_of
         prev_stage = rec.state.stage
         prev_last_error = rec.state.last_error
@@ -629,7 +639,7 @@ class ApplicantWorkflowManager:
         as_of: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
-        rec = self._require_session(app_id)
+        rec = self._require_usable_session(app_id)
         prev_as_of = rec.state.as_of
         prev_stage = rec.state.stage
         prev_last_error = rec.state.last_error
@@ -698,7 +708,7 @@ class ApplicantWorkflowManager:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ApplicantSessionState:
         """Replace an active document with a new version, preserve history, and optionally re-audit."""
-        rec = self._require_session(app_id)
+        rec = self._require_usable_session(app_id)
         if not target_doc_id and not slot_id:
             raise ValueError("Either target_doc_id or slot_id must be provided.")
 
@@ -803,13 +813,17 @@ class ApplicantWorkflowManager:
                     try:
                         shutil.move(str(archived_abs), str(old_active_path))
                     except Exception as restore_exc:
+                        rec.repair_required = True
+                        target_doc.state = DocumentLifecycleState.SUPERSEDED
+                        target_doc.superseded_at = datetime.now(timezone.utc).isoformat()
+                        target_doc.archived_path = archived_rel
+                        _refresh_staged_documents(rec)
                         rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
                         rec.state.audit_result = None
                         rec.state.audit_stale = True
                         rec.state.last_error = (
-                            f"Replacement failed and original file restoration failed: {restore_exc}"
+                            f"Replacement failed and original file restoration failed; session requires reset: {restore_exc}"
                         )
-                        target_doc.archived_path = archived_rel
                         raise RuntimeError(
                             f"Replacement failed ({move_exc}) and original file restoration failed ({restore_exc}); "
                             "session requires repair or reset."

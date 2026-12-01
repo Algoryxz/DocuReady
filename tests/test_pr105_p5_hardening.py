@@ -77,4 +77,20 @@ def test_replace_document_restore_failure_marks_recoverable_error(tmp_path: Path
     assert broken.stage == WorkflowStage.RECOVERABLE_ERROR
     assert broken.audit_result is None
     assert broken.audit_stale is True
-    assert broken.last_error is not None and "restoration failed" in broken.last_error
+    assert broken.last_error is not None and "requires reset" in broken.last_error
+    # Displaced original must NOT remain ACTIVE or staged; archived file is preserved
+    assert broken.documents[0].state != "ACTIVE"
+    assert broken.documents[0].archived_path is not None
+    assert (mgr._sessions[app_id].workspace_dir / broken.documents[0].archived_path).is_file()
+    assert broken.staged_documents == []
+
+    # Normal audits and replacement are blocked until reset
+    with pytest.raises(RuntimeError, match="requires reset"):
+        mgr.validate_documents(app_id)
+    with pytest.raises(RuntimeError, match="requires reset"):
+        mgr.execute_scheme(app_id)
+    with pytest.raises(RuntimeError, match="requires reset"):
+        mgr.replace_document(app_id, str(new_pdf), target_doc_id=target_doc_id)
+
+    # Reset disposes the damaged workspace cleanly
+    assert mgr.clear_sessions() == 1
