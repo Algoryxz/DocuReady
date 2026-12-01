@@ -117,6 +117,7 @@ export class SidecarManager extends EventEmitter {
     }
   > = new Map();
   private activeAuditReqIdsByTarget: Map<string, string[]> = new Map();
+  private lateSettlersByReqId: Map<string, (reason: "replied" | "exited") => void> = new Map();
   private sidecarScriptPath: string;
   private sidecarBinaryPath: string | null = null;
   private workspaceRoot: string;
@@ -306,7 +307,7 @@ export class SidecarManager extends EventEmitter {
 
     child.on("error", (err: Error) => {
       console.error("[sidecar:process error]", err);
-      this.rejectAllPending(new Error(`Sidecar process error: ${err.message}`));
+      this.rejectAllPending(new Error(`Sidecar process error: ${err.message}`), { childExited: false });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -328,28 +329,48 @@ export class SidecarManager extends EventEmitter {
       if (isCurrentChild) {
         this.child = null;
       }
-      if (!this.isShuttingDown && isCurrentChild) {
-        console.warn(`[sidecar:exit] Process exited with code ${code}, signal ${signal}`);
-        const exitErr = new Error(`Sidecar process exited unexpectedly (code: ${code}, signal: ${signal})`);
-        this.rejectAllPending(exitErr);
-        this.emit("sidecar-exited", exitErr);
+      if (isCurrentChild) {
+        if (!this.isShuttingDown) {
+          console.warn(`[sidecar:exit] Process exited with code ${code}, signal ${signal}`);
+          const exitErr = new Error(`Sidecar process exited unexpectedly (code: ${code}, signal: ${signal})`);
+          this.rejectAllPending(exitErr, { childExited: true });
+          this.emit("sidecar-exited", exitErr);
+        } else {
+          this.settleLateRequests("exited");
+        }
       }
     });
   }
 
-  private rejectAllPending(err: Error): void {
+  private settleLateRequests(reason: "replied" | "exited"): void {
+    for (const markSettled of Array.from(this.lateSettlersByReqId.values())) {
+      markSettled(reason);
+    }
+    this.lateSettlersByReqId.clear();
+  }
+
+  private rejectAllPending(err: Error, options: { childExited?: boolean } = {}): void {
+    const childExited = options.childExited ?? true;
     for (const [id, req] of Array.from(this.pendingRequests.entries())) {
       clearTimeout(req.timeoutTimer);
       this.pendingRequests.delete(id);
-      this.clearActiveAuditByReqId(id, "exited");
-      req.reject(err);
-      req.markSettled("exited");
+      if (childExited) {
+        this.clearActiveAuditByReqId(id, "exited");
+        req.reject(err);
+        req.markSettled("exited");
+      } else {
+        this.lateSettlersByReqId.set(id, req.markSettled);
+        req.reject(err);
+      }
     }
-    for (const entry of Array.from(this.pendingAuditsByReqId.values())) {
-      entry.markSettled("exited");
+    if (childExited) {
+      for (const entry of Array.from(this.pendingAuditsByReqId.values())) {
+        entry.markSettled("exited");
+      }
+      this.pendingAuditsByReqId.clear();
+      this.activeAuditReqIdsByTarget.clear();
+      this.settleLateRequests("exited");
     }
-    this.pendingAuditsByReqId.clear();
-    this.activeAuditReqIdsByTarget.clear();
   }
 
   private handleStdoutLine(line: string): void {
@@ -381,13 +402,21 @@ export class SidecarManager extends EventEmitter {
         const pending = this.pendingRequests.get(reqId)!;
         clearTimeout(pending.timeoutTimer);
         this.pendingRequests.delete(reqId);
+        this.lateSettlersByReqId.delete(reqId);
         this.clearActiveAuditByReqId(reqId, "replied");
         pending.resolve(data as SidecarResponse);
         pending.markSettled("replied");
         return;
       }
       if (reqId && this.pendingAuditsByReqId.has(reqId)) {
+        this.lateSettlersByReqId.delete(reqId);
         this.clearActiveAuditByReqId(reqId, "replied");
+        return;
+      }
+      if (reqId && this.lateSettlersByReqId.has(reqId)) {
+        const markSettled = this.lateSettlersByReqId.get(reqId)!;
+        this.lateSettlersByReqId.delete(reqId);
+        markSettled("replied");
         return;
       }
     } catch {
@@ -434,7 +463,11 @@ export class SidecarManager extends EventEmitter {
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs: number = 60000,
-    options?: { cancelTargetId?: string; jobId?: string; onDispatched?: () => void }
+    options?: {
+      cancelTargetId?: string;
+      jobId?: string;
+      onDispatched?: (settled: Promise<"replied" | "exited">) => void;
+    }
   ): Promise<SidecarResponse> {
     if (!this.child || this.child.killed) {
       await this.start();
@@ -471,8 +504,8 @@ export class SidecarManager extends EventEmitter {
           return;
         }
         this.pendingRequests.delete(id);
+        this.lateSettlersByReqId.set(id, markSettled);
         reject(timeoutErr);
-        markSettled("exited");
       }, timeoutMs);
 
       this.pendingRequests.set(id, { resolve, reject, timeoutTimer, markSettled });
@@ -491,7 +524,7 @@ export class SidecarManager extends EventEmitter {
 
       try {
         this.child!.stdin!.write(JSON.stringify(payload) + "\n");
-        options?.onDispatched?.();
+        options?.onDispatched?.(settled);
       } catch (err) {
         clearTimeout(timeoutTimer);
         this.pendingRequests.delete(id);
@@ -598,7 +631,11 @@ export class SidecarManager extends EventEmitter {
     return this.validateWorkflowSession(response.result.session);
   }
 
-  public async addWorkflowDocuments(appId: string, filePaths: string[]): Promise<unknown> {
+  public async addWorkflowDocuments(
+    appId: string,
+    filePaths: string[],
+    options?: { onDispatched?: (settled: Promise<"replied" | "exited">) => void }
+  ): Promise<unknown> {
     let dispatched = false;
     let response: SidecarResponse;
     try {
@@ -606,7 +643,12 @@ export class SidecarManager extends EventEmitter {
         "workflow_add_documents",
         { app_id: appId, file_paths: filePaths },
         30000,
-        { onDispatched: () => { dispatched = true; } }
+        {
+          onDispatched: (settled) => {
+            dispatched = true;
+            options?.onDispatched?.(settled);
+          }
+        }
       );
     } catch (err) {
       if (dispatched) {
@@ -666,7 +708,12 @@ export class SidecarManager extends EventEmitter {
   public async replaceWorkflowDocument(
     appId: string,
     filePath: string,
-    options: { targetDocId?: string; slotId?: string; reaudit?: boolean }
+    options: {
+      targetDocId?: string;
+      slotId?: string;
+      reaudit?: boolean;
+      onDispatched?: (settled: Promise<"replied" | "exited">) => void;
+    }
   ): Promise<unknown> {
     const reaudit = options.reaudit ?? true;
     const payload: Record<string, unknown> = {
@@ -690,8 +737,9 @@ export class SidecarManager extends EventEmitter {
         120000,
         {
           ...(reaudit ? { cancelTargetId: appId } : {}),
-          onDispatched: () => {
+          onDispatched: (settled) => {
             dispatched = true;
+            options.onDispatched?.(settled);
           }
         }
       );
@@ -1140,5 +1188,6 @@ export class SidecarManager extends EventEmitter {
       }
       this.child = null;
     }
+    this.rejectAllPending(new Error("Sidecar shut down."), { childExited: true });
   }
 }

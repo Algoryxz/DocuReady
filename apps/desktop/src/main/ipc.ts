@@ -118,10 +118,16 @@ export class IpcHandlerRegistry {
       const cleanAppId = appId.trim();
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, documentIds);
       let keepReservation = false;
+      let keepFiles = false;
+      let workerSettled: Promise<"replied" | "exited"> | undefined;
       try {
         // Linearize generation bump at actual mutation dispatch (after async staging completes)
         this.bumpWorkflowAuditGeneration(cleanAppId);
-        const res = (await this.sidecarManager.addWorkflowDocuments(cleanAppId, staged.stagedPaths)) as Pick<
+        const res = (await this.sidecarManager.addWorkflowDocuments(cleanAppId, staged.stagedPaths, {
+          onDispatched: (settled) => {
+            workerSettled = settled;
+          }
+        })) as Pick<
           WorkflowUploadResponse, "session" | "upload"
         >;
         const acceptedSet = new Set(res?.upload?.accepted ?? []);
@@ -149,9 +155,15 @@ export class IpcHandlerRegistry {
       } catch (err) {
         // A lost response can leave Python with an accepted upload.
         keepReservation = err instanceof UnconfirmedWorkflowUploadError;
+        if (keepReservation && workerSettled) {
+          keepFiles = true;
+          void workerSettled.finally(() => {
+            void staged.cleanup({ keepReservation: true, keepFiles: false });
+          });
+        }
         throw err;
       } finally {
-        await staged.cleanup({ keepReservation });
+        await staged.cleanup({ keepReservation, keepFiles });
       }
     });
 
@@ -287,13 +299,18 @@ export class IpcHandlerRegistry {
 
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
       let keepReservation = false;
+      let keepFiles = false;
+      let workerSettled: Promise<"replied" | "exited"> | undefined;
       try {
         // Linearize generation bump at actual mutation dispatch (after async staging completes)
         const replaceGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
         const session = (await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
           targetDocId: cleanTargetDocId,
           slotId: cleanSlotId,
-          reaudit: reaudit === undefined ? true : reaudit
+          reaudit: reaudit === undefined ? true : reaudit,
+          onDispatched: (settled) => {
+            workerSettled = settled;
+          }
         })) as { audit_result?: unknown };
         staged.commit([documentId.trim()]);
         if (this.getWorkflowAuditGeneration(cleanAppId) === replaceGeneration) {
@@ -323,11 +340,17 @@ export class IpcHandlerRegistry {
           } else if (err.outcome === "OUTCOME_UNKNOWN") {
             // Worker failed/timed out after dispatch; keep safe reservation until reconciled
             keepReservation = true;
+            if (workerSettled) {
+              keepFiles = true;
+              void workerSettled.finally(() => {
+                void staged.cleanup({ keepReservation: true, keepFiles: false });
+              });
+            }
           }
         }
         throw err;
       } finally {
-        await staged.cleanup({ keepReservation });
+        await staged.cleanup({ keepReservation, keepFiles });
       }
     });
 

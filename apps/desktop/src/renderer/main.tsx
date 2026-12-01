@@ -286,6 +286,8 @@ function App(): React.JSX.Element {
       return;
     }
 
+    const opGen = sessionGenerationRef.current;
+
     try {
       setErrorMessage(null);
       setExportMessage(null);
@@ -303,6 +305,7 @@ function App(): React.JSX.Element {
       if (appSession) {
         setCurrentPacket(null);
         const executed = await window.docureadyDesktop.executeWorkflowScheme(appSession.app_id, asOfDate);
+        if (sessionGenerationRef.current !== opGen) return;
         setAppSession(executed);
         setWorkflowStage(executed.stage);
         if (executed.audit_result) {
@@ -327,6 +330,7 @@ function App(): React.JSX.Element {
         schemeId,
         asOf: asOfDate
       });
+      if (sessionGenerationRef.current !== opGen) return;
       setCurrentPacket(packet);
       setAuditSourceId(packet.packetId);
 
@@ -334,6 +338,7 @@ function App(): React.JSX.Element {
       const response: AuditStatusResponse = await window.docureadyDesktop.startAudit(
         packet.packetId
       );
+      if (sessionGenerationRef.current !== opGen) return;
 
       if (response.status === "completed" && response.result) {
         setAuditStatus("completed");
@@ -355,6 +360,7 @@ function App(): React.JSX.Element {
         setWorkflowStage("READY_FOR_VALIDATION");
       }
     } catch (err) {
+      if (sessionGenerationRef.current !== opGen) return;
       setAuditStatus("failed");
       setWorkflowStage("RECOVERABLE_ERROR");
       setErrorMessage(err instanceof Error ? err.message : String(err));
