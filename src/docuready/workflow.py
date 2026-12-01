@@ -413,6 +413,8 @@ class ApplicantWorkflowManager:
         self, app_id: str, file_paths: List[str]
     ) -> tuple[ApplicantSessionState, UploadResult]:
         rec = self._require_session(app_id)
+        prev_stage = rec.state.stage
+        prev_last_error = rec.state.last_error
         rec.state.stage = WorkflowStage.DOCUMENTS_BEING_ADDED
         accepted: List[str] = []
         rejected: List[RejectedFileInfo] = []
@@ -424,68 +426,92 @@ class ApplicantWorkflowManager:
         }
         staging_dir = rec.workspace_dir / ".staging"
         staging_dir.mkdir(parents=True, exist_ok=True)
+        batch_lower_names = set(active_lower_names)
+        prepared: List[tuple[Path, Path, Path, str, int]] = []
+        committed_dests: List[Path] = []
 
-        for raw_path in file_paths:
-            p = Path(raw_path)
-            name = p.name or str(raw_path)
-            if not p.is_file():
-                rejected.append(RejectedFileInfo(file_name=name, reason="File does not exist."))
-                continue
-            if p.suffix.lower() not in _SUPPORTED_EXTENSIONS:
-                rejected.append(
-                    RejectedFileInfo(
-                        file_name=name,
-                        reason=f"Unsupported file format '{p.suffix}'. Supported: PDF, PNG, JPG.",
+        try:
+            # Phase 1: Validate and stage all accepted files before mutating workspace or session state
+            for raw_path in file_paths:
+                p = Path(raw_path)
+                name = p.name or str(raw_path)
+                if not p.is_file():
+                    rejected.append(RejectedFileInfo(file_name=name, reason="File does not exist."))
+                    continue
+                if p.suffix.lower() not in _SUPPORTED_EXTENSIONS:
+                    rejected.append(
+                        RejectedFileInfo(
+                            file_name=name,
+                            reason=f"Unsupported file format '{p.suffix}'. Supported: PDF, PNG, JPG.",
+                        )
                     )
-                )
-                continue
-            size = p.stat().st_size
-            if size == 0:
-                rejected.append(RejectedFileInfo(file_name=name, reason="File is empty (0 bytes)."))
-                continue
-            if size > _MAX_FILE_BYTES:
-                rejected.append(RejectedFileInfo(file_name=name, reason="File exceeds 50MB limit."))
-                continue
+                    continue
+                size = p.stat().st_size
+                if size == 0:
+                    rejected.append(RejectedFileInfo(file_name=name, reason="File is empty (0 bytes)."))
+                    continue
+                if size > _MAX_FILE_BYTES:
+                    rejected.append(RejectedFileInfo(file_name=name, reason="File exceeds 50MB limit."))
+                    continue
 
-            dest = rec.workspace_dir / p.name
-            if p.name.lower() in active_lower_names or dest.exists():
-                rejected.append(
-                    RejectedFileInfo(
-                        file_name=name,
-                        reason=f"Document '{p.name}' already exists in active session; use replace_document to update it.",
+                dest = rec.workspace_dir / p.name
+                if p.name.lower() in batch_lower_names or dest.exists():
+                    rejected.append(
+                        RejectedFileInfo(
+                            file_name=name,
+                            reason=f"Document '{p.name}' already exists in active session; use replace_document to update it.",
+                        )
                     )
-                )
-                continue
+                    continue
 
-            temp_staged = staging_dir / f"{uuid.uuid4().hex}_{p.name}"
-            try:
+                temp_staged = staging_dir / f"{uuid.uuid4().hex}_{p.name}"
                 shutil.copy2(p, temp_staged)
                 file_hash = _compute_sha256(temp_staged)
+                batch_lower_names.add(p.name.lower())
+                prepared.append((p, temp_staged, dest, file_hash, size))
+
+            # Phase 2: Controlled commit into active workspace with full rollback on move error
+            for p, temp_staged, dest, file_hash, size in prepared:
                 shutil.move(str(temp_staged), str(dest))
-            finally:
-                if temp_staged.exists():
-                    temp_staged.unlink(missing_ok=True)
+                committed_dests.append(dest)
 
             now_iso = datetime.now(timezone.utc).isoformat()
-            rec.state.documents.append(
-                DocumentVersionRecord(
-                    doc_id=f"doc-{uuid.uuid4().hex[:12]}",
-                    file_name=p.name,
-                    stored_name=p.name,
-                    slot_id=_infer_slot_id(p.name, rec.state.scheme_metadata),
-                    version=1,
-                    state=DocumentLifecycleState.ACTIVE,
-                    sha256=file_hash,
-                    size_bytes=size,
-                    staged_at=now_iso,
+            for p, _temp_staged, _dest, file_hash, size in prepared:
+                rec.state.documents.append(
+                    DocumentVersionRecord(
+                        doc_id=f"doc-{uuid.uuid4().hex[:12]}",
+                        file_name=p.name,
+                        stored_name=p.name,
+                        slot_id=_infer_slot_id(p.name, rec.state.scheme_metadata),
+                        version=1,
+                        state=DocumentLifecycleState.ACTIVE,
+                        sha256=file_hash,
+                        size_bytes=size,
+                        staged_at=now_iso,
+                    )
                 )
-            )
-            active_lower_names.add(p.name.lower())
-            _refresh_staged_documents(rec)
-            rec.state.audit_result = None
-            rec.state.slot_statuses = []
-            rec.state.audit_stale = False
-            accepted.append(p.name)
+                active_lower_names.add(p.name.lower())
+                accepted.append(p.name)
+
+            if accepted:
+                _refresh_staged_documents(rec)
+                rec.state.audit_result = None
+                rec.state.slot_statuses = []
+                rec.state.audit_stale = False
+        except Exception:
+            for dest in committed_dests:
+                if dest.exists():
+                    dest.unlink(missing_ok=True)
+            rec.state.stage = prev_stage
+            rec.state.last_error = prev_last_error
+            raise
+        finally:
+            for _p, temp_staged, _dest, _h, _s in prepared:
+                if temp_staged.exists():
+                    temp_staged.unlink(missing_ok=True)
+            for item in staging_dir.glob("*"):
+                if item.is_file():
+                    item.unlink(missing_ok=True)
 
         _refresh_staged_documents(rec)
         if rec.state.staged_documents:
@@ -831,7 +857,7 @@ class ApplicantWorkflowManager:
             rec.state.slot_statuses = []
             rec.state.audit_stale = True
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
-            rec.state.last_error = str(exc)
+            rec.state.last_error = f"Replacement committed, but re-audit failed: {exc}"
             raise
 
         public_dict = redact_audit_result_dict(audit_res.to_public_dict(canonical=True))
