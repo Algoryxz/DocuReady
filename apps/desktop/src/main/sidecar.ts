@@ -65,6 +65,8 @@ export interface SidecarResponse {
   };
 }
 
+export class UnconfirmedWorkflowUploadError extends Error {}
+
 export class SidecarManager extends EventEmitter {
   private child: ChildProcess | null = null;
   private pendingRequests: Map<
@@ -405,7 +407,7 @@ export class SidecarManager extends EventEmitter {
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs: number = 60000,
-    options?: { cancelTargetId?: string; jobId?: string }
+    options?: { cancelTargetId?: string; jobId?: string; onDispatched?: () => void }
   ): Promise<SidecarResponse> {
     if (!this.child || this.child.killed) {
       await this.start();
@@ -462,6 +464,7 @@ export class SidecarManager extends EventEmitter {
 
       try {
         this.child!.stdin!.write(JSON.stringify(payload) + "\n");
+        options?.onDispatched?.();
       } catch (err) {
         clearTimeout(timeoutTimer);
         this.pendingRequests.delete(id);
@@ -569,15 +572,41 @@ export class SidecarManager extends EventEmitter {
   }
 
   public async addWorkflowDocuments(appId: string, filePaths: string[]): Promise<unknown> {
-    const response = await this.sendRequest(
-      "workflow_add_documents",
-      { app_id: appId, file_paths: filePaths },
-      30000
-    );
-    if (!response.ok || !response.result?.session) {
-      throw new Error(response.error?.message || "Failed to add workflow documents.");
+    let dispatched = false;
+    let response: SidecarResponse;
+    try {
+      response = await this.sendRequest(
+        "workflow_add_documents",
+        { app_id: appId, file_paths: filePaths },
+        30000,
+        { onDispatched: () => { dispatched = true; } }
+      );
+    } catch (err) {
+      if (dispatched) {
+        throw new UnconfirmedWorkflowUploadError((err as Error).message, { cause: err });
+      }
+      throw err;
     }
-    this.validateWorkflowSession(response.result.session);
+
+    if (response.ok === false) {
+      const { code, message } = response.error ?? {};
+      // These errors reject the request before Python starts writing files.
+      const ErrorType = code && [
+        "SESSION_EXPIRED", "WORKSPACE_VIOLATION", "AUDIT_CANCELLED",
+        "INVALID_PROTOCOL_VERSION", "INVALID_REQUEST", "UNSUPPORTED_METHOD"
+      ].includes(code) ? Error : UnconfirmedWorkflowUploadError;
+      throw new ErrorType(message || "Failed to add workflow documents.");
+    }
+
+    const accepted = (response.result?.upload as { accepted?: unknown } | undefined)?.accepted;
+    if (response.ok !== true || !Array.isArray(accepted) || accepted.some((name) => typeof name !== "string")) {
+      throw new UnconfirmedWorkflowUploadError("Invalid workflow upload result received from sidecar.");
+    }
+    try {
+      this.validateWorkflowSession(response.result?.session);
+    } catch (err) {
+      throw new UnconfirmedWorkflowUploadError((err as Error).message, { cause: err });
+    }
     return response.result;
   }
 

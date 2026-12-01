@@ -284,6 +284,7 @@ test("Overlapping staging calls keep independent reservations for the same appli
   const second = await ws.stageWorkflowDocuments(appA, [doc.id]);
   await first.cleanup();
 
+  assert.equal(ws.getStoredDocument(doc.id)?.ownerAppId, undefined);
   await assert.rejects(ws.stageWorkflowDocuments(appB, [doc.id]), /owned by another applicant/);
   second.commit([doc.id]);
   await second.cleanup();
@@ -331,4 +332,42 @@ test("Workflow upload maps backend IDs to desktop IDs for same-name files staged
     "backend-0": second.id,
     "backend-1": first.id
   });
+});
+
+test("workflow upload releases an expired session's claim and retains an unconfirmed claim", async () => {
+  ipcHandlers.clear();
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p5-upload-"));
+  try {
+    const file = path.join(tmpWs, "upload.pdf");
+    await fs.writeFile(file, Buffer.from("%PDF-1.4\n%upload\n"));
+    const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+    const doc = await ws.registerDocument(file);
+    assert.ok(doc);
+    const sidecar = new SidecarManager(ws.getWorkspaceRoot());
+    let expired = true;
+    sidecar.sendRequest = async (_method, _params, _timeout, options) => {
+      options?.onDispatched?.();
+      if (expired) {
+        return {
+          protocol: 1, ok: false,
+          error: { code: "SESSION_EXPIRED", message: "Application session expired." }
+        };
+      }
+      throw new Error("Sidecar request timed out.");
+    };
+    new IpcHandlerRegistry(ws, sidecar, false).registerAll();
+    const upload = (appId: string) =>
+      ipcHandlers.get("workflow:add-documents")!(trustedEvent, { appId, documentIds: [doc.id] });
+    const appA = "app-aaaaaaaaaaaa";
+    const appB = "app-bbbbbbbbbbbb";
+
+    await assert.rejects(upload(appA), /session expired/i);
+    expired = false;
+    await assert.rejects(upload(appB), /timed out/i);
+    assert.equal(ws.getStoredDocument(doc.id)?.ownerAppId, undefined);
+    await assert.rejects(upload(appA), /owned by another applicant session/i);
+    assert.deepEqual(await fs.readdir(ws.getWorkspaceRoot()), []);
+  } finally {
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  }
 });

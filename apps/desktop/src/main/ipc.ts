@@ -16,7 +16,7 @@ import {
   type WorkflowUploadResponse
 } from "../shared/types.ts";
 import { validateIpcSender } from "./security.ts";
-import { SidecarManager } from "./sidecar.ts";
+import { SidecarManager, UnconfirmedWorkflowUploadError } from "./sidecar.ts";
 import { WorkspaceManager } from "./workspace.ts";
 
 export class IpcHandlerRegistry {
@@ -113,6 +113,7 @@ export class IpcHandlerRegistry {
       }
       const cleanAppId = appId.trim();
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, documentIds);
+      let keepReservation = false;
       try {
         // Linearize generation bump at actual mutation dispatch (after async staging completes)
         this.bumpWorkflowAuditGeneration(cleanAppId);
@@ -141,8 +142,12 @@ export class IpcHandlerRegistry {
           acceptedDocumentIds,
           desktopDocIdByBackendDocId
         };
+      } catch (err) {
+        // A lost response can leave Python with an accepted upload.
+        keepReservation = err instanceof UnconfirmedWorkflowUploadError;
+        throw err;
       } finally {
-        await staged.cleanup();
+        await staged.cleanup({ keepReservation });
       }
     });
 

@@ -181,7 +181,7 @@ export class WorkspaceManager {
     stagedFilenames: string[];
     commit: (acceptedDocumentIds?: string[]) => void;
     release: () => void;
-    cleanup: () => Promise<void>;
+    cleanup: (options?: { keepReservation?: boolean }) => Promise<void>;
   }> {
     const cleanAppId = this.validateAppId(appId);
     if (!Array.isArray(documentIds) || documentIds.length === 0) {
@@ -288,8 +288,10 @@ export class WorkspaceManager {
       throw err;
     }
 
-    const cleanup = async (): Promise<void> => {
-      release();
+    const cleanup = async ({ keepReservation = false } = {}): Promise<void> => {
+      if (!keepReservation) {
+        release();
+      }
       await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
     };
 
