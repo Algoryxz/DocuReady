@@ -90,7 +90,7 @@ def golden_data():
 def pipeline():
     # The historical golden baseline was generated on 2026-11-13 and must use
     # its original reference date rather than the current wall-clock date.
-    return AuditPipeline(as_of=date(2026, 11, 13))
+    return AuditPipeline(as_of=date(2026, 11, 13), use_legacy_validator=True)
 
 
 VECTOR_PACKETS = [

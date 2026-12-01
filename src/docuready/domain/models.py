@@ -12,6 +12,7 @@ from docuready.domain.enums import (
     MatchGrade,
     Raw,
     Readiness,
+    SlotState,
     Status,
     coerce_extraction_method,
 )
@@ -193,6 +194,24 @@ DEMO_SNAPSHOT_DISCLAIMER_BODY = (
 )
 
 
+class SlotStatusSummary(BaseModel):
+    """Canonical per-slot validation and classification summary."""
+
+    slot_id: str
+    display_name: str
+    scheme_id: str
+    required: bool
+    state: SlotState
+    satisfied: bool = False
+    assigned_document: Optional[str] = None
+    detected_type: Optional[str] = None
+    duplicate_documents: List[str] = Field(default_factory=list)
+    reason_code: Optional[str] = None
+    reason: str = ""
+    needs_review: bool = False
+    action_required: bool = False
+
+
 class AuditResult(BaseModel):
     packet_id: str
     scheme_name: str
@@ -204,6 +223,7 @@ class AuditResult(BaseModel):
     timestamp: str
     as_of: Optional[str] = Field(default=None, exclude=True)
     pack_status: Optional[str] = Field(default=None, exclude=True)
+    slot_statuses: List[SlotStatusSummary] = Field(default_factory=list, exclude=True)
 
     # Excluded from normal V2 models, emitted only by the serializer so the
     # immutable legacy_v0 baseline remains comparable.
@@ -282,6 +302,8 @@ class AuditResult(BaseModel):
                 "title": DEMO_SNAPSHOT_DISCLAIMER_TITLE,
                 "body": DEMO_SNAPSHOT_DISCLAIMER_BODY,
             }
+        if self.slot_statuses:
+            data["slot_statuses"] = [s.model_dump(mode="json") for s in self.slot_statuses]
         for item, finding in zip(data.get("findings", []), self.findings):
             item["status"] = finding.resolved_status.value
             item["penalty"] = finding.penalty

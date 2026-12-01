@@ -89,3 +89,58 @@ def test_cli_invocation_via_module():
     )
     assert res.returncode == 0, f"CLI help failed with return code {res.returncode}:\n{res.stderr}"
     assert "docuready" in res.stdout.lower() or "usage:" in res.stdout.lower()
+
+
+def _run_fresh_python(code: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=str(_REPO_ROOT),
+    )
+
+
+def test_ingest_package_import_is_lazy():
+    res = _run_fresh_python(
+        "import sys, docuready.ingest; "
+        "assert 'docuready.ingest.extractor' not in sys.modules; "
+        "assert 'DocumentExtractor' in dir(docuready.ingest); "
+        "assert 'detect_document_type' in dir(docuready.ingest)"
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_identifier_validation_import_does_not_load_extractor():
+    res = _run_fresh_python(
+        "import sys; "
+        "from docuready.ingest.identifier_validation import VERHOEFF_D, VERHOEFF_P; "
+        "assert len(VERHOEFF_D) == 10 and len(VERHOEFF_P) == 8; "
+        "assert 'docuready.ingest.extractor' not in sys.modules"
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_normalizer_import_in_fresh_process():
+    res = _run_fresh_python(
+        "from docuready.normalize.normalizer import normalize_name; "
+        "assert callable(normalize_name)"
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_ingest_public_api_lazy_exports():
+    res = _run_fresh_python(
+        "from docuready.ingest import DocumentExtractor, detect_document_type; "
+        "assert isinstance(DocumentExtractor, type); "
+        "assert callable(detect_document_type)"
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_reverse_import_order_extractor_then_normalizer():
+    res = _run_fresh_python(
+        "import docuready.ingest.extractor; "
+        "from docuready.normalize.normalizer import normalize_name; "
+        "assert callable(normalize_name)"
+    )
+    assert res.returncode == 0, res.stderr

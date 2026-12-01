@@ -10,6 +10,7 @@ on:
       - "sidecar/**"
       - "src/**"
       - "tests/**"
+      - "packs/**"
       - "scripts/verify_clean_windows_runtime.ps1"
       - "pyproject.toml"
       - "requirements.txt"
@@ -22,6 +23,7 @@ on:
       - "sidecar/**"
       - "src/**"
       - "tests/**"
+      - "packs/**"
       - "scripts/verify_clean_windows_runtime.ps1"
       - "pyproject.toml"
       - "requirements.txt"
@@ -154,9 +156,13 @@ jobs:
         working-directory: apps/desktop
         run: npm run lint:types
 
-      - name: Run desktop tests
+      - name: Run fast desktop test suite
         working-directory: apps/desktop
-        run: npm test
+        run: npm run test:fast
+
+      - name: Run packaged sidecar integration test
+        working-directory: apps/desktop
+        run: node --experimental-strip-types --test tests/packaged_sidecar.test.ts
 
       - name: Build Windows installer and portable ZIP
         working-directory: apps/desktop

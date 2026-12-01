@@ -216,6 +216,7 @@ def test_audit_packet_full_synthetic_parity(tmp_path, monkeypatch) -> None:
                 "packet_dir": str(packet),
                 "packet_id": "SYNTH_01",
                 "as_of": "2026-11-16",
+                "use_legacy_validator": True,
             },
         }
     )

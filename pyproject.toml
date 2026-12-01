@@ -78,6 +78,10 @@ package-dir = {"" = "src"}
 where = ["src"]
 include = ["docuready*"]
 
+[tool.setuptools.package-data]
+docuready = ["_bundled_packs/generic.demo/*.yaml"]
+"docuready._bundled_packs" = ["generic.demo/*.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

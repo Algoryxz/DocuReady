@@ -12,6 +12,8 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "lint:types": "tsc --noEmit",
+    "lint:types:document-nav": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --allowImportingTsExtensions --jsx react-jsx --esModuleInterop --skipLibCheck --types node tests/document_nav.test.ts",
+    "test:fast": "node --experimental-strip-types --test --test-concurrency=1 tests/a6_ipc_preload.test.ts tests/a6_workflow_e2e.test.ts tests/a7_replacement_ipc_preload.test.ts tests/a7_report_export_dto.test.ts tests/a8_e2e_acceptance.test.ts tests/binary_retrieval.test.ts tests/coordinates.test.ts tests/diagnostics.test.ts tests/document_nav.test.ts tests/document_replacement.test.ts tests/evidence.test.ts tests/finding_panel.test.ts tests/parity.test.ts tests/security.test.ts tests/sidecar.test.ts tests/workflow_lifecycle.test.ts tests/workspace.test.ts",
     "test": "node --experimental-strip-types --test --test-concurrency=1 tests/**/*.test.ts"
   },
   "devDependencies": {

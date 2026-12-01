@@ -29,7 +29,7 @@ def manifest():
 
 @pytest.fixture(scope="module")
 def pipeline():
-    return AuditPipeline()
+    return AuditPipeline(use_legacy_validator=True)
 
 
 V2_READINESS_MAP = {

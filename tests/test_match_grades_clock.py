@@ -98,7 +98,7 @@ def test_injected_clock_reproducibility():
 def test_injected_clock_boundary_crossing():
     """Shifting as_of across the 3-year validity window deterministically flips certificate expiration."""
     packet_dir = str(_REPO_ROOT / "synthetic_data" / "pkt_01_clean")
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), use_legacy_validator=True)
 
     # On Nov 13, 2026: certificate issued 2025-01-10 is ~1.8 years old <= 3 years -> PASS
     res_valid, _ = pipeline.load_and_audit_packet(

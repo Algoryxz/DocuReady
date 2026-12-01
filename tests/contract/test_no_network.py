@@ -128,7 +128,7 @@ def test_audit_pipeline_zero_network_canonical_packet(prohibit_network, packet_i
     packet_dir = _SYNTHETIC_DIR / folder_name
     assert packet_dir.is_dir(), f"Packet directory missing at {packet_dir}"
 
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     result, docs = pipeline.load_and_audit_packet(str(packet_dir), packet_id=packet_id)
 
     assert isinstance(result, AuditResult)
@@ -149,7 +149,7 @@ def test_document_replacement_and_reaudit_zero_network(prohibit_network):
     Verify that the document replacement and instant re-audit workflow
     executes completely without any outbound network calls.
     """
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
 
     # Step 1: Ingest defective packet (DOB mismatch in pkt_03_dob_conflict)
     packet_dir = _SYNTHETIC_DIR / "pkt_03_dob_conflict"
@@ -183,7 +183,7 @@ def test_audit_all_eight_packets_aggregate_zero_network(prohibit_network):
     Aggregate verification: Run all eight canonical demo packets sequentially through
     the pipeline to prove batch auditing operates under full network isolation.
     """
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     audited_results: Dict[str, AuditResult] = {}
 
     for packet_id, folder_name in CANONICAL_PACKETS:

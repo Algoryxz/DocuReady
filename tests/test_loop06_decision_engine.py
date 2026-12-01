@@ -216,7 +216,7 @@ def test_inv10_exception_safety_in_pack_engine():
 
 @pytest.fixture
 def pipeline() -> AuditPipeline:
-    return AuditPipeline(as_of=AS_OF)
+    return AuditPipeline(as_of=AS_OF, use_legacy_validator=True)
 
 
 def test_corpus_pkt01_clean_packet(pipeline: AuditPipeline):

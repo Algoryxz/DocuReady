@@ -62,17 +62,72 @@ def generate_verhoeff_12(prefix_11: str) -> str:
 
 # ----------------- NAME NORMALIZATION & COMPARISON -----------------
 HONORIFICS_PATTERN = r'\b(MR|MS|MRS|SHRI|SMT|DR|MISS|MD|MOHD|SRI|SMTI)\b'
+INDIC_HONORIFICS = {"श्री", "श्रीमती", "सुश्री", "डॉ", "ଶ୍ରୀ", "ଶ୍ରୀମତୀ"}
+
+
+def _is_indic_char(ch: str) -> bool:
+    """Returns True if ch belongs to a Unicode Indic script block (Devanagari, Odia, etc.)."""
+    cp = ord(ch)
+    return 0x0900 <= cp <= 0x0D7F
+
+
+def _script_set(text: str) -> set[str]:
+    """Identifies the script families present in a normalized name string."""
+    scripts: set[str] = set()
+    for ch in text:
+        cp = ord(ch)
+        if "A" <= ch <= "Z":
+            scripts.add("LATIN")
+        elif 0x0900 <= cp <= 0x097F:
+            scripts.add("DEVANAGARI")
+        elif 0x0980 <= cp <= 0x09FF:
+            scripts.add("BENGALI")
+        elif 0x0A00 <= cp <= 0x0A7F:
+            scripts.add("GURMUKHI")
+        elif 0x0A80 <= cp <= 0x0AFF:
+            scripts.add("GUJARATI")
+        elif 0x0B00 <= cp <= 0x0B7F:
+            scripts.add("ODIA")
+        elif 0x0B80 <= cp <= 0x0BFF:
+            scripts.add("TAMIL")
+        elif 0x0C00 <= cp <= 0x0C7F:
+            scripts.add("TELUGU")
+        elif 0x0C80 <= cp <= 0x0CFF:
+            scripts.add("KANNADA")
+        elif 0x0D00 <= cp <= 0x0D7F:
+            scripts.add("MALAYALAM")
+    return scripts
+
 
 def normalize_name(s: Optional[str]) -> str:
-    """Normalizes a personal name: strips salutations, symbols, extra spaces, diacritics, returns uppercase."""
+    """Normalizes a personal name while preserving Unicode Indic scripts, virama, nukta, and matras."""
     if not s or not isinstance(s, str):
         return ""
-    decomposed = unicodedata.normalize("NFKD", s)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    cleaned = stripped.upper()
-    cleaned = re.sub(HONORIFICS_PATTERN, ' ', cleaned)
-    cleaned = re.sub(r'[^A-Z\s]', ' ', cleaned)
-    tokens = cleaned.split()
+    nfc = unicodedata.normalize("NFC", s)
+    out_chars: List[str] = []
+    for ch in nfc:
+        if ch in ("\u200c", "\u200d"):
+            # Zero-width joiners/non-joiners inside Indic words should not split tokens
+            continue
+        if _is_indic_char(ch):
+            cat = unicodedata.category(ch)
+            if cat.startswith(("L", "M")):
+                out_chars.append(ch)
+            else:
+                out_chars.append(" ")
+        elif ch.isspace():
+            out_chars.append(" ")
+        else:
+            decomposed = unicodedata.normalize("NFKD", ch)
+            latin_base = "".join(c for c in decomposed if not unicodedata.combining(c)).upper()
+            for lc in latin_base:
+                if "A" <= lc <= "Z":
+                    out_chars.append(lc)
+                else:
+                    out_chars.append(" ")
+    cleaned = "".join(out_chars)
+    cleaned = re.sub(HONORIFICS_PATTERN, " ", cleaned)
+    tokens = [t for t in cleaned.split() if t and t not in INDIC_HONORIFICS]
     # Handle KUMAR / KUMARI when used as intermediate honorific/affix in multi-token names (> 2 tokens):
     # E.g. "Rajesh Kumar Patel" -> "RAJESH PATEL" (parity with legacy V0 golden baseline),
     # while preserving given name in "Kumar Gaurav" (2 tokens) and avoiding single-token name degradation.
@@ -128,8 +183,37 @@ def compare_names(n1: str, n2: str) -> Dict[str, Any]:
             "notes": "Exact character-for-character match"
         }
 
+    scripts1 = _script_set(s1)
+    scripts2 = _script_set(s2)
     toks1 = s1.split()
     toks2 = s2.split()
+    if scripts1 and scripts2 and scripts1 != scripts2:
+        return {
+            "grade": MatchGrade.AMBIGUOUS,
+            "match_grade": MatchGrade.AMBIGUOUS,
+            "status": "REVIEW",
+            "type": "CROSS_SCRIPT_TRANSLITERATION_REVIEW",
+            "similarity": 0.0,
+            "notes": f"Names use different scripts ({'+'.join(sorted(scripts1))} vs {'+'.join(sorted(scripts2))}); requires human review"
+        }
+
+    # Mixed-script names sharing the same script set (e.g. 'राम DAS' vs 'RAM दास')
+    if len(scripts1) > 1 or len(scripts2) > 1:
+        unmatched1 = [t for t in toks1 if t not in set(toks2)]
+        unmatched2 = [t for t in toks2 if t not in set(toks1)]
+        if unmatched1 and unmatched2 and any(
+            _script_set(t1) != _script_set(t2)
+            for t1, t2 in zip(toks1, toks2)
+            if _script_set(t1) and _script_set(t2)
+        ):
+            return {
+                "grade": MatchGrade.AMBIGUOUS,
+                "match_grade": MatchGrade.AMBIGUOUS,
+                "status": "REVIEW",
+                "type": "CROSS_SCRIPT_TRANSLITERATION_REVIEW",
+                "similarity": 0.0,
+                "notes": "Unmatched name tokens use different scripts; requires human review"
+            }
 
     # One side single token check (e.g. 'Aarav' vs 'Aarav Sharma')
     if (len(toks1) == 1 or len(toks2) == 1) and not (len(toks1) == 1 and len(toks2) == 1):

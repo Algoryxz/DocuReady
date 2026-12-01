@@ -21,6 +21,7 @@ Implements Task T1.4:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -163,23 +164,100 @@ def redact_text_pii(text: str) -> str:
     return text
 
 
+_CANONICAL_EVIDENCE_STEMS = frozenset({
+    "income_cert",
+    "caste_cert",
+    "residence_cert",
+    "marksheet",
+    "bank_passbook",
+    "application_form",
+    "aadhaar",
+})
+_CANONICAL_EVIDENCE_EXTS = frozenset({".pdf", ".png", ".jpg", ".jpeg"})
+
+
+def _opaque_doc_ref(raw_name: str) -> str:
+    """Stable opaque per-document reference token that never exposes sensitive filenames."""
+    base = os.path.basename(raw_name)
+    digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:12]
+    return f"doc-ref-{digest}"
+
+
+def _redact_evidence_filename(raw_name: str) -> str:
+    """Preserve exact canonical slot filenames while redacting arbitrary applicant filenames."""
+    base = os.path.basename(raw_name)
+    stem, ext = os.path.splitext(base.lower())
+    if stem in _CANONICAL_EVIDENCE_STEMS and ext in _CANONICAL_EVIDENCE_EXTS:
+        return base
+    return "[REDACTED DOCUMENT]"
+
+
+_FILENAME_TOKEN_RE = re.compile(r"(?i)([A-Za-z0-9_().-]+\.(?:pdf|png|jpe?g))\b")
+
+
+def redact_noncanonical_filenames(
+    text: str, extra_names: tuple[str, ...] | list[str] = ()
+) -> str:
+    """Mask any non-canonical applicant filenames in freeform text."""
+    if not text:
+        return text
+    for raw_name in sorted(set(extra_names), key=len, reverse=True):
+        if not raw_name:
+            continue
+        for candidate in (raw_name, os.path.basename(raw_name)):
+            if candidate and _redact_evidence_filename(candidate) == "[REDACTED DOCUMENT]":
+                text = re.sub(re.escape(candidate), "[REDACTED DOCUMENT]", text, flags=re.IGNORECASE)
+
+    def _tok_sub(m: re.Match) -> str:
+        tok = m.group(1)
+        return _redact_evidence_filename(tok)
+
+    return _FILENAME_TOKEN_RE.sub(_tok_sub, text)
+
+
 def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
     """Produces a privacy-redacted copy of an AuditResult dictionary."""
     redacted = json.loads(json.dumps(result_dict))
 
+    extra_names: list[str] = []
+    for f in redacted.get("findings", []):
+        for ev in f.get("evidence", []):
+            if isinstance(ev, dict) and ev.get("file_name"):
+                extra_names.append(str(ev["file_name"]))
+    for slot in redacted.get("slot_statuses", []):
+        if isinstance(slot, dict):
+            if slot.get("assigned_document"):
+                extra_names.append(str(slot["assigned_document"]))
+            dups = slot.get("duplicate_documents")
+            if isinstance(dups, list):
+                extra_names.extend(str(d) for d in dups if d)
+
     for f in redacted.get("findings", []):
         if "message" in f and f["message"]:
-            f["message"] = redact_text_pii(f["message"])
+            f["message"] = redact_text_pii(redact_noncanonical_filenames(f["message"], extra_names))
 
         # Preserve remediation action guidance while sanitizing PII
         if "remediation" in f and f["remediation"]:
-            f["remediation"] = redact_text_pii(f["remediation"])
+            f["remediation"] = redact_text_pii(redact_noncanonical_filenames(f["remediation"], extra_names))
 
         for ev in f.get("evidence", []):
             if "raw_snippet" in ev and ev["raw_snippet"]:
                 ev["raw_snippet"] = "[REDACTED EVIDENCE SNIPPET]"
             if "file_name" in ev and ev["file_name"]:
-                ev["file_name"] = redact_text_pii(os.path.basename(ev["file_name"]))
+                ev["document_ref"] = _opaque_doc_ref(ev["file_name"])
+                ev["file_name"] = _redact_evidence_filename(ev["file_name"])
+
+    for slot in redacted.get("slot_statuses", []):
+        if isinstance(slot, dict):
+            if slot.get("assigned_document"):
+                slot["assigned_document"] = "[REDACTED DOCUMENT]"
+            dups = slot.get("duplicate_documents")
+            if isinstance(dups, list) and dups:
+                slot["duplicate_documents"] = [
+                    f"[REDACTED DOCUMENT {idx}]" for idx, _ in enumerate(dups, 1)
+                ]
+            if slot.get("reason"):
+                slot["reason"] = redact_text_pii(redact_noncanonical_filenames(slot["reason"], extra_names))
 
     # If extracted documents or fields are in the payload, redact field values
     if "documents" in redacted and isinstance(redacted["documents"], dict):

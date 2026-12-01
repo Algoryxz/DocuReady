@@ -171,9 +171,8 @@ def test_cli_audit_with_ocr_pack_passes_manifest_to_pipeline():
             assert exc.value.code == int(ExitCode.NEEDS_CHECKS)
 
         assert mock_pipeline_cls.call_count == 1
-        passed_pack = mock_pipeline_cls.call_args.kwargs.get("pack")
-        assert passed_pack is not None
-        assert passed_pack.pack_id == "odisha.subhadra"
+        passed_pack_dir = mock_pipeline_cls.call_args.kwargs.get("pack_dir")
+        assert passed_pack_dir == subhadra_pack
 
 
 def test_cli_audit_with_invalid_ocr_pack_fails_clearly(tmp_path, capsys):

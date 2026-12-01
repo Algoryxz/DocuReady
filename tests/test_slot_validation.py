@@ -673,7 +673,7 @@ def test_pipeline_swapped_files_integration(tmp_path):
     shutil.copy(clean_dir / "bank_passbook.pdf", test_pkt / "bank_passbook.pdf")
     shutil.copy(clean_dir / "application_form.pdf", test_pkt / "application_form.pdf")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 15))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 15), use_legacy_validator=True)
     audit_res, docs = pipeline.load_and_audit_packet(str(test_pkt), packet_id="PKT_SWAPPED")
 
     # Verify both documents are keyed by their upload slot in docs dictionary
@@ -925,7 +925,7 @@ def test_actual_malformed_temporary_files_handling(tmp_path):
     (pkt_dir / "caste_cert.pdf").write_bytes(blank_pdf.read_bytes())
     (pkt_dir / "marksheet.pdf").write_bytes(truncated_pdf.read_bytes())
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 15))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 15), use_legacy_validator=True)
     audit_res, docs = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_MALFORMED")
 
     # Final audit result status reflects NEEDS_CHECKS or NOT_READY
@@ -1331,7 +1331,8 @@ def test_regression_14_filename_provenance_and_pii_redaction():
     redacted = redact_audit_result_dict(raw_payload)
     redacted_ev = redacted["findings"][0]["evidence"][0]
 
-    # Aadhaar number masked
+    # Aadhaar number and applicant name in non-canonical filename masked
     assert "123456789012" not in redacted_ev["file_name"]
-    assert "XXXX-XXXX-9012" in redacted_ev["file_name"]
+    assert "Akriti_Lohani" not in redacted_ev["file_name"]
+    assert redacted_ev["file_name"] == "[REDACTED DOCUMENT]"
     assert redacted_ev["raw_snippet"] == "[REDACTED EVIDENCE SNIPPET]"

@@ -56,7 +56,7 @@ def test_clean_packet_native_vector_date_ambiguity_invariant_pass():
     Both interpretations (10 Jan 2025 = 1.84 yrs, 1 Oct 2025 = 1.12 yrs) are valid.
     PKT_01_CLEAN must produce NO_ISSUES_FOUND, readiness score 100, and 8 verified PASS findings.
     """
-    pipeline = AuditPipeline()
+    pipeline = AuditPipeline(use_legacy_validator=True)
     pkt_dir = _SYNTHETIC_DIR / "pkt_01_clean"
     result, docs = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_01_CLEAN")
 
@@ -91,6 +91,7 @@ def test_mixed_interpretation_outcome_remains_review():
     pipeline = AuditPipeline(
         scheme_config=SchemeConfig(income_cert_validity_years=2),
         audit_date=date(2027, 10, 1),
+        use_legacy_validator=True,
     )
     pkt_dir = _SYNTHETIC_DIR / "pkt_01_clean"
     result, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_01_MIXED_DATE")

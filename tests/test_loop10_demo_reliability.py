@@ -34,7 +34,7 @@ DEMO_PACKETS = [
 ]
 
 
-def _run_audit(workspace_root: Path, packet_name: str, req_id: str) -> dict:
+def _run_audit(workspace_root: Path, packet_name: str, req_id: str, *, use_legacy_validator: bool) -> dict:
     clean_env = {
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
         "PATH": r"C:\Windows\system32;C:\Windows",
@@ -56,15 +56,18 @@ def _run_audit(workspace_root: Path, packet_name: str, req_id: str) -> dict:
         text=True,
         env=clean_env,
     )
+    params = {
+        "packet_dir": str(packet_dir),
+        "packet_id": packet_name,
+        "as_of": "2026-11-16",
+    }
+    if use_legacy_validator:
+        params["use_legacy_validator"] = True
     req = {
         "protocol": 1,
         "id": req_id,
         "method": "audit_packet",
-        "params": {
-            "packet_dir": str(packet_dir),
-            "packet_id": packet_name,
-            "as_of": "2026-11-16",
-        },
+        "params": params,
     }
     stdout, stderr = proc.communicate(input=json.dumps(req) + "\n", timeout=30)
     assert proc.returncode == 0, f"Sidecar process failed with {proc.returncode}. Stderr: {stderr}"
@@ -113,7 +116,7 @@ def test_demo_packet_ground_truth_parity(
     for f in source_dir.glob("*.pdf"):
         shutil.copy(f, packet_dir / f.name)
 
-    audit = _run_audit(workspace_root, packet_name, f"demo-audit-{packet_name}")
+    audit = _run_audit(workspace_root, packet_name, f"demo-audit-{packet_name}", use_legacy_validator=True)
 
     assert audit["overall_status"] == expected_status, (
         f"Status mismatch for {packet_name}: expected {expected_status}, got {audit['overall_status']}"
@@ -147,7 +150,7 @@ def test_demo_packet_repeatability_and_determinism(tmp_path: Path) -> None:
 
     run_results = []
     for i in range(3):
-        res = _run_audit(workspace_root, packet_name, f"rep-audit-{i}")
+        res = _run_audit(workspace_root, packet_name, f"rep-audit-{i}", use_legacy_validator=True)
         run_results.append(res)
 
     # Assert exact equality across all 3 runs
@@ -180,7 +183,7 @@ def test_missing_document_negative_evidence_integrity(tmp_path: Path) -> None:
     for f in source_dir.glob("*.pdf"):
         shutil.copy(f, packet_dir / f.name)
 
-    audit = _run_audit(workspace_root, packet_name, "req-neg-evidence")
+    audit = _run_audit(workspace_root, packet_name, "req-neg-evidence", use_legacy_validator=True)
     missing_findings = [f for f in audit["findings"] if f["rule_id"] == "RULE-DOC-01"]
     assert len(missing_findings) == 1
     m_find = missing_findings[0]
@@ -209,7 +212,7 @@ def test_unreadable_document_conservative_abstention(tmp_path: Path) -> None:
     for f in source_dir.glob("*.pdf"):
         shutil.copy(f, packet_dir / f.name)
 
-    audit = _run_audit(workspace_root, packet_name, "req-unreadable-abstention")
+    audit = _run_audit(workspace_root, packet_name, "req-unreadable-abstention", use_legacy_validator=True)
     unreadable_findings = [f for f in audit["findings"] if f["rule_id"] == "RULE-DOC-02"]
     assert len(unreadable_findings) == 1
     u_find = unreadable_findings[0]
@@ -240,7 +243,7 @@ def test_zero_pii_in_findings_and_messages(tmp_path: Path) -> None:
     for f in source_dir.glob("*.pdf"):
         shutil.copy(f, packet_dir / f.name)
 
-    audit = _run_audit(workspace_root, packet_name, "req-zero-pii")
+    audit = _run_audit(workspace_root, packet_name, "req-zero-pii", use_legacy_validator=True)
     conflict_findings = [f for f in audit["findings"] if f["rule_id"] == "RULE-NAME-01"]
     assert len(conflict_findings) == 1
     msg = conflict_findings[0]["message"]
@@ -268,11 +271,36 @@ def test_demo_performance_latency_budget(tmp_path: Path) -> None:
         shutil.copy(f, packet_dir / f.name)
 
     t0 = time.perf_counter()
-    audit = _run_audit(workspace_root, packet_name, "req-latency-test")
+    audit = _run_audit(workspace_root, packet_name, "req-latency-test", use_legacy_validator=True)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     assert audit["overall_status"] == "NO_ISSUES_FOUND"
     assert elapsed_ms < 5000.0, f"Audit exceeded 5000ms budget: {elapsed_ms:.1f}ms"
+
+
+def test_packaged_default_pack_engine_demo_contract(tmp_path: Path) -> None:
+    """Verifies that packaged sidecar default path uses PackExecutionEngine (generic.demo)."""
+    if not PACKAGED_SIDECAR.is_file():
+        pytest.skip("Packaged sidecar binary missing")
+
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    packet_name = "pkt_01_clean"
+    packet_dir = workspace_root / packet_name
+    packet_dir.mkdir()
+
+    source_dir = REPO_ROOT / "synthetic_data" / packet_name
+    for f in source_dir.glob("*.pdf"):
+        shutil.copy(f, packet_dir / f.name)
+
+    audit = _run_audit(workspace_root, packet_name, "req-pack-default", use_legacy_validator=False)
+    assert audit["scheme_name"] == "generic.demo"
+    assert audit["overall_status"] == "NEEDS_CHECKS"
+    assert audit["readiness_score"] == 70
+    rule_ids = {f["rule_id"] for f in audit["findings"]}
+    assert "RULE-DOC-01" in rule_ids
+    assert "RULE-NAME-01" in rule_ids
+    assert "RULE-NAME-PASS" not in rule_ids
 
 
 # ---------------------------------------------------------------------------

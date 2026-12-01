@@ -5,18 +5,56 @@ Connects file ingestion, field extraction, validation, and document replacement.
 
 from __future__ import annotations
 import os
+import sys
 import time
+import warnings
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from docuready.domain.models import (
     DocumentType, ExtractedDocument, AuditResult, FindingStatus
 )
 from docuready.ingest.extractor import DocumentExtractor, detect_document_type, get_slot_ocr_langs
+from docuready.rules.engine import PackExecutionEngine
+from docuready.rules.loader import PackLoadError
 from docuready.rules.validator import DocuReadyValidator, SchemeConfig
 from docuready.report.redact import get_safe_logger
 
 Tuple_Audit = Tuple[AuditResult, Dict[DocumentType, ExtractedDocument]]
 logger = get_safe_logger("docuready.pipeline")
+
+
+class AuditCancelledError(Exception):
+    """Raised when an in-flight audit is cooperatively cancelled."""
+
+
+class _AuditedDocuments(dict[DocumentType, ExtractedDocument]):
+    """Document map with the duplicate metadata from its audit."""
+
+    def __init__(
+        self,
+        docs: Dict[DocumentType, ExtractedDocument],
+        duplicate_slots: Dict[DocumentType, List[str]],
+    ) -> None:
+        super().__init__(docs)
+        self._duplicate_slots = {k: list(v) for k, v in duplicate_slots.items()}
+
+
+def _resolve_default_pack_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        meipass_pack = Path(sys._MEIPASS) / "packs" / "generic.demo"
+        if meipass_pack.is_dir():
+            return meipass_pack
+    repo_pack = Path(__file__).resolve().parents[2] / "packs" / "generic.demo"
+    if repo_pack.is_dir():
+        return repo_pack
+    bundled_pack = Path(__file__).resolve().parent / "_bundled_packs" / "generic.demo"
+    if bundled_pack.is_dir():
+        return bundled_pack
+    return repo_pack
+
+
+_DEFAULT_PACK_DIR = _resolve_default_pack_dir()
 
 
 class AuditPipeline:
@@ -26,11 +64,27 @@ class AuditPipeline:
         audit_date: Optional[date] = None,
         as_of: Optional[date] = None,
         pack: Optional[Any] = None,
+        pack_dir: Optional[Union[Path, str]] = None,
+        allow_draft: bool = False,
+        use_legacy_validator: bool = False,
     ):
         if as_of is not None and audit_date is not None and as_of != audit_date:
             raise ValueError(
                 f"Conflicting as_of ({as_of}) and audit_date ({audit_date}) provided"
             )
+        if use_legacy_validator and (pack is not None or pack_dir is not None):
+            raise ValueError(
+                "Conflicting execution modes: cannot combine use_legacy_validator=True with pack or pack_dir"
+            )
+        if pack is not None and pack_dir is not None:
+            raise ValueError(
+                "Conflicting pack inputs: provide either pack or pack_dir, not both"
+            )
+        if scheme_config is not None and (pack is not None or pack_dir is not None):
+            raise ValueError(
+                "Conflicting execution modes: cannot combine legacy scheme_config with pack or pack_dir"
+            )
+
         env_as_of = os.environ.get("DOCUREADY_AS_OF")
         if as_of is not None or audit_date is not None:
             effective_as_of = as_of or audit_date
@@ -41,12 +95,38 @@ class AuditPipeline:
 
         self.as_of = effective_as_of
         self.audit_date = effective_as_of
-        self.pack = pack
         self.extractor = DocumentExtractor()
-        self.validator = DocuReadyValidator(
-            scheme_config=scheme_config,
-            as_of=self.as_of,
-        )
+        self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
+
+        if use_legacy_validator or scheme_config is not None:
+            if not use_legacy_validator and scheme_config is not None:
+                warnings.warn(
+                    "Passing scheme_config without use_legacy_validator=True is deprecated; "
+                    "select legacy mode explicitly with use_legacy_validator=True.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+            self.execution_mode = "legacy"
+            self.pack = None
+            self.engine: Optional[PackExecutionEngine] = None
+            self.validator: Union[PackExecutionEngine, DocuReadyValidator] = DocuReadyValidator(
+                scheme_config=scheme_config,
+                as_of=self.as_of,
+            )
+        else:
+            self.execution_mode = "pack"
+            if pack is not None:
+                self.engine = PackExecutionEngine(pack, allow_draft=allow_draft)
+            elif pack_dir is not None:
+                self.engine = PackExecutionEngine(pack_dir, allow_draft=allow_draft)
+            else:
+                if not _DEFAULT_PACK_DIR.is_dir():
+                    raise PackLoadError(
+                        f"Default scheme pack directory not found: {_DEFAULT_PACK_DIR}"
+                    )
+                self.engine = PackExecutionEngine(_DEFAULT_PACK_DIR, allow_draft=True)
+            self.pack = self.engine.pack
+            self.validator = self.engine
 
     def load_and_audit_packet(
         self,
@@ -54,6 +134,7 @@ class AuditPipeline:
         packet_id: Optional[str] = None,
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple_Audit:
         """
         Ingests all PDF documents in packet_dir, extracts fields with provenance,
@@ -80,11 +161,14 @@ class AuditPipeline:
         }
 
         extracted_docs: Dict[DocumentType, ExtractedDocument] = {}
+        slot_files: Dict[DocumentType, List[str]] = {}
 
         if os.path.exists(packet_dir):
-            for file_name in os.listdir(packet_dir):
+            for file_name in sorted(os.listdir(packet_dir)):
+                if cancel_check is not None and cancel_check():
+                    raise AuditCancelledError("Audit was cancelled by user.")
                 stem, ext = os.path.splitext(file_name.lower())
-                if ext in (".pdf", ".png", ".jpg"):
+                if ext in (".pdf", ".png", ".jpg", ".jpeg"):
                     file_path = os.path.join(packet_dir, file_name)
                     expected_type = stem_mapping.get(stem)
                     slot_langs = get_slot_ocr_langs(self.pack, expected_type)
@@ -92,14 +176,35 @@ class AuditPipeline:
                         file_path, expected_type=expected_type, ocr_langs=slot_langs
                     )
                     target_slot = expected_type or extracted.doc_type
-                    extracted_docs[target_slot] = extracted
+                    slot_files.setdefault(target_slot, []).append(file_name)
+                    if target_slot not in extracted_docs:
+                        extracted_docs[target_slot] = extracted
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
 
         # Run validation
         logger.info("Extracted %d documents for packet %s", len(extracted_docs), pid)
         generation_ts = datetime.now().isoformat()
-        audit_result = self.validator.validate_packet(
-            pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
-        )
+        duplicate_slots = {k: v for k, v in slot_files.items() if len(v) > 1}
+        if self.execution_mode == "pack" and self.engine is not None:
+            audit_result = self.engine.validate_packet(
+                pid,
+                extracted_docs,
+                as_of=effective_as_of,
+                timestamp=generation_ts,
+                duplicate_slots=duplicate_slots or None,
+            )
+        else:
+            audit_result = self.validator.validate_packet(
+                pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
+            )
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
+        audited_docs = self._record_duplicate_slots(pid, extracted_docs, duplicate_slots)
+
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
         logger.info(
@@ -109,7 +214,29 @@ class AuditPipeline:
             audit_result.readiness_score,
         )
 
-        return audit_result, extracted_docs
+        return audit_result, audited_docs
+
+    def _record_duplicate_slots(
+        self,
+        pid: str,
+        docs: Dict[DocumentType, ExtractedDocument],
+        duplicate_slots: Dict[DocumentType, List[str]],
+    ) -> _AuditedDocuments:
+        self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
+        return _AuditedDocuments(docs, duplicate_slots)
+
+    def _resolve_source_duplicate_slots(
+        self,
+        current_docs: Dict[DocumentType, ExtractedDocument],
+        source_packet_id: Optional[str],
+    ) -> Dict[DocumentType, List[str]]:
+        if isinstance(current_docs, _AuditedDocuments):
+            duplicate_slots = current_docs._duplicate_slots
+        elif source_packet_id is not None:
+            duplicate_slots = self._last_duplicate_slots.get(source_packet_id, {})
+        else:
+            duplicate_slots = {}
+        return {k: list(v) for k, v in duplicate_slots.items()}
 
     def replace_document_and_reaudit(
         self,
@@ -119,14 +246,24 @@ class AuditPipeline:
         packet_id: str = "REPLACED_PACKET",
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
+        duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        source_packet_id: Optional[str] = None,
     ) -> Tuple_Audit:
         """
         Replaces a specific document in current_docs with replacement_file_path and reruns the audit.
+
+        Pass the document map returned by the source audit to retain its duplicate
+        metadata. For a plain dict, supply duplicate_slots or source_packet_id
+        (the latest successful audit for that source ID on this pipeline).
+        An explicit duplicate_slots map, including an empty one, takes precedence.
         """
         if as_of is not None and audit_date is not None and as_of != audit_date:
             raise ValueError(
                 f"Conflicting as_of ({as_of}) and audit_date ({audit_date}) provided"
             )
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
         effective_as_of = as_of or audit_date or self.as_of
         t0 = time.perf_counter()
         new_docs = dict(current_docs)
@@ -136,14 +273,46 @@ class AuditPipeline:
         )
         new_docs[doc_type] = new_doc
 
-        generation_ts = datetime.now().isoformat()
-        audit_result = self.validator.validate_packet(
-            packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
+        effective_duplicates = (
+            {k: list(v) for k, v in duplicate_slots.items()}
+            if duplicate_slots is not None
+            else self._resolve_source_duplicate_slots(current_docs, source_packet_id)
         )
+        replaced_doc = current_docs.get(doc_type)
+        if replaced_doc is not None:
+            replaced_name = os.path.basename(replaced_doc.file_path)
+            duplicate_files = effective_duplicates.get(doc_type, [])
+            for index, name in enumerate(duplicate_files):
+                if name == replaced_name:
+                    duplicate_files[index] = os.path.basename(replacement_file_path)
+                    break
+
+        generation_ts = datetime.now().isoformat()
+        if self.execution_mode == "pack" and self.engine is not None:
+            audit_result = self.engine.validate_packet(
+                packet_id,
+                new_docs,
+                as_of=effective_as_of,
+                timestamp=generation_ts,
+                duplicate_slots=effective_duplicates,
+            )
+        else:
+            audit_result = self.validator.validate_packet(
+                packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
+            )
+
+        if cancel_check is not None and cancel_check():
+            raise AuditCancelledError("Audit was cancelled by user.")
+
+        audited_docs = self._record_duplicate_slots(packet_id, new_docs, effective_duplicates)
+
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
 
-        return audit_result, new_docs
+        return audit_result, audited_docs
 
 
 Tuple_Audit = tuple[AuditResult, Dict[DocumentType, ExtractedDocument]]

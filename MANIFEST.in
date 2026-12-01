@@ -1,0 +1,1 @@
+recursive-include src/docuready/_bundled_packs *.yaml

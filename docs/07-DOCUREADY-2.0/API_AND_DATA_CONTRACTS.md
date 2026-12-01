@@ -6,29 +6,25 @@
 
 ## 1. Identifiers & Document Slots
 
-- **Document ID (`documentId`):** `doc-<uuid>` assigned by `WorkspaceManager.registerDocument()`. Renderer must link findings and previews by `documentId` (or canonical slot + `documentId`), never solely by filename substring matching.
+- **Document ID (`documentId`):** `doc-<uuid>` assigned by `WorkspaceManager.registerDocument()`, and `doc-<12-hex>` assigned by `ApplicantWorkflowManager` for versioned workflow documents (`DocumentVersionRecord`).
+- **Application ID (`appId`):** `app-<12-hex>` assigned by `ApplicantWorkflowManager.start_application()`.
 - **Packet ID (`packetId`):** `pkt-<8-hex>` assigned by `WorkspaceManager.createPacket()`.
-- **Scheme / Pack ID (`schemeId`):** Canonical pack identifier (e.g., `generic.demo`, `odisha.subhadra`) or explicit legacy fallback (`odisha_post_matric`). Must be forwarded from UI → `packet:create` → `audit:start` → `sidecar` (`audit_packet`).
-- **Document Slot (`DocumentSlotDTO`):**
-  ```ts
-  export type SlotStatus = "missing" | "staged" | "audited_ok" | "audited_issue" | "wrong_document" | "unreadable";
-
-  export interface DocumentSlotDTO {
-    slotId: string;           // e.g. "income_cert", "bank_passbook", "aadhaar"
-    label: string;
-    required: boolean;
-    acceptedTypes: string[];  // ["pdf", "png", "jpg", "jpeg"]
-    assignedDocumentId: string | null;
-    status: SlotStatus;
-    mismatchReason?: string | null;
-  }
-  ```
+- **Scheme / Pack ID (`schemeId`):** Canonical pack identifier (e.g., `generic.demo`, `odisha.subhadra`) or explicit legacy fallback (`use_legacy_validator=True` / `--legacy-validator`). `PackExecutionEngine` is the default execution path.
+- **Canonical Slot State (`SlotState`):** `"VALID" | "MISSING" | "OPTIONAL_ABSENT" | "MISMATCHED" | "UNCERTAIN" | "DUPLICATE" | "UNSUPPORTED"`.
+- **Slot Status Summary (`SlotStatusSummary`):**
+  - Required properties matching Python `model_dump(mode="json")`: `slot_id`, `display_name`, `scheme_id`, `required`, `state: SlotState`, `satisfied`, `assigned_document: string | null`, `detected_type: string | null`, `duplicate_documents: string[]`, `reason_code: string | null`, `reason: string`, `needs_review: boolean`, `action_required: boolean`.
 
 ---
 
-## 2. Document Processing & Audit Lifecycle
+## 2. Document Processing, Applicant Workflow & Replacement Lifecycle
 
-- **Document Lifecycle:** `selected` → `validated_signature` → `staged_in_packet` → `extracting` → `audited` | `replaced` | `removed` | `error`.
+- **Applicant Workflow Stages (`WorkflowStage`):** `NO_APPLICATION` → `APPLICATION_INITIALIZED` → `SCHEME_SELECTED` → `DOCUMENTS_BEING_ADDED` → `READY_FOR_VALIDATION` → `VALIDATED` → `EXECUTING_SCHEME` → `RESULTS_AVAILABLE` | `REVIEW_REQUIRED` | `RECOVERABLE_ERROR`.
+- **Versioned Document Lifecycle (`DocumentLifecycleState`):** `"ACTIVE" | "SUPERSEDED"`. Replaced files are archived under `.superseded/` inside the session workspace and linked via `replaces_doc_id` / `replaced_by_doc_id` (`DocumentVersionRecord`, `ReplacementEvent`).
+- **Session Boundary Validation:** `SidecarManager.validateWorkflowSession()` validates all session-returning workflow RPCs (`workflow_start`, `workflow_select_scheme`, `workflow_add_documents`, `workflow_validate`, `workflow_execute`, `workflow_replace_document`, `workflow_get_session`) and enforces `assertRedactedAuditResult()` whenever `audit_result` is non-null.
+- **Redacted Audit DTO (`RedactedAuditResult`):**
+  - Required top-level fields: `packet_id`, `scheme_name`, `readiness_score`, `overall_status: Readiness`, `readiness: Readiness` (`=== overall_status`), `findings: RedactedFinding[]`, `summary_counts: Record<CanonicalFindingStatus, number>` (exact 6 canonical keys).
+  - Conditional fields: `execution_time_ms`, `timestamp`, `as_of`, `demo_snapshot_disclaimer`, `slot_statuses` (with `assigned_document` and `duplicate_documents` masked as `"[REDACTED DOCUMENT]"` and `reason` PII-redacted by `redact_audit_result_dict()`).
+  - Sidecar `audit_packet` returns `{ audit: RedactedAuditResult, documents: ExtractedDocumentSummary[] }` separately; `documents` is never embedded inside `RedactedAuditResult`.
 - **Audit Job Status (`AuditJobStatus`):** `"idle" | "staged" | "running" | "completed" | "failed" | "cancelled"`.
 - **Audit Progress (`AuditProgress`):**
   ```ts

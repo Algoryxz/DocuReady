@@ -6,6 +6,7 @@ without dynamic evaluation (zero eval/exec).
 
 from __future__ import annotations
 
+import os
 import re
 from enum import Enum
 from datetime import date
@@ -19,10 +20,12 @@ from docuready.domain.enums import (
     Raw,
     Readiness,
     ReasonCode,
+    SlotState,
     Status,
 )
 from docuready.domain.models import (
     AuditResult,
+    DOC_TYPE_LABELS,
     DocumentType,
     EvidenceProvenance,
     ExtractedDocument,
@@ -30,6 +33,7 @@ from docuready.domain.models import (
     Finding,
     FindingStatus,
     Severity,
+    SlotStatusSummary,
 )
 from docuready.outcome.resolver import resolve_outcome, resolve_readiness, weakest_evidence
 from docuready.rules.lint import lint_pack
@@ -239,6 +243,7 @@ class PackExecutionEngine:
         as_of: Optional[date] = None,
         audit_date: Optional[date] = None,
         timestamp: Optional[str] = None,
+        duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
     ) -> AuditResult:
         """Execute the pack's declarative rules against an applicant document packet."""
         if as_of is not None and audit_date is not None and as_of != audit_date:
@@ -310,10 +315,11 @@ class PackExecutionEngine:
                     reason_code=ReasonCode.INSUFFICIENT_DATA.value,
                 )
 
-        # 2. Document Slot Mismatch Detection
+        # 2. Document Slot Mismatch Detection & Duplicate Tracking
         slot_findings, mismatched_slots = validate_packet_slots(
             documents, req_doc_types, emit_for_unreadable=False
         )
+        slot_finding_by_doc: Dict[str, Finding] = {}
         for sf in slot_findings:
             if getattr(sf, "_is_wrong_type", False):
                 sf.set_resolution(
@@ -328,6 +334,195 @@ class PackExecutionEngine:
                     reason_code=ReasonCode.EVIDENCE_UNCERTAIN.value,
                 )
             findings.append(sf)
+            for d_name in sf.documents_involved:
+                slot_finding_by_doc[d_name] = sf
+
+        dup_map = duplicate_slots or {}
+        for dup_dt, dup_files in dup_map.items():
+            if len(dup_files) > 1:
+                mismatched_slots.add(dup_dt)
+                dup_finding = Finding(
+                    rule_id="RULE-SLOT-DUP",
+                    rule_name="Duplicate Document Slot Upload",
+                    status=FindingStatus.REVIEW,
+                    severity=Severity.REVIEW,
+                    penalty=10,
+                    field="DOCUMENT_SLOT",
+                    documents_involved=[dup_dt.value],
+                    message=(
+                        f"Multiple documents ({', '.join(dup_files)}) mapped to slot "
+                        f"'{dup_dt.value}'. Manual review required to confirm which document is authoritative."
+                    ),
+                    evidence=[
+                        EvidenceProvenance(
+                            document_type=dup_dt.value,
+                            file_name=fname,
+                            raw_snippet=f"[DUPLICATE CANDIDATE FOR SLOT '{dup_dt.value}']",
+                            extracted_field="DOCUMENT_SLOT",
+                            page_number=None,
+                        )
+                        for fname in dup_files
+                    ],
+                    remediation=f"Remove duplicate or conflicting files for '{dup_dt.value}' and retain only the valid document.",
+                    statutory_reference="NSP Upload Guidelines & Document Slot Standards",
+                )
+                dup_finding.set_resolution(
+                    raw=Raw.INDETERMINATE,
+                    status=Status.REVIEW,
+                    reason_code=ReasonCode.EVIDENCE_UNCERTAIN.value,
+                )
+                findings.append(dup_finding)
+
+        # Build canonical per-slot status summaries
+        slot_statuses: List[SlotStatusSummary] = []
+        configured_doc_types: Set[DocumentType] = set()
+        if self.pack.doc_slots:
+            for s_name, s_def in self.pack.doc_slots.items():
+                dt = resolve_doc_type(s_name)
+                if dt is not None:
+                    configured_doc_types.add(dt)
+                display_name = (
+                    DOC_TYPE_LABELS.get(dt, s_name.replace("_", " ").title())
+                    if dt is not None
+                    else s_name.replace("_", " ").title()
+                )
+                doc = documents.get(dt) if dt is not None else None
+                dup_files = dup_map.get(dt, []) if dt is not None else []
+                assigned_name = (
+                    os.path.basename(doc.file_path)
+                    if doc is not None and doc.file_path
+                    else (dup_files[0] if dup_files else None)
+                )
+
+                if dt is not None and len(dup_files) > 1:
+                    slot_statuses.append(
+                        SlotStatusSummary(
+                            slot_id=s_name,
+                            display_name=display_name,
+                            scheme_id=self.pack.pack_id,
+                            required=s_def.required,
+                            state=SlotState.DUPLICATE,
+                            satisfied=False,
+                            assigned_document=assigned_name,
+                            duplicate_documents=list(dup_files),
+                            reason_code=ReasonCode.EVIDENCE_UNCERTAIN.value,
+                            reason=f"Multiple files ({', '.join(dup_files)}) uploaded for this slot.",
+                            needs_review=True,
+                            action_required=True,
+                        )
+                    )
+                elif dt is None or doc is None or doc.status == "MISSING":
+                    if s_def.required:
+                        slot_statuses.append(
+                            SlotStatusSummary(
+                                slot_id=s_name,
+                                display_name=display_name,
+                                scheme_id=self.pack.pack_id,
+                                required=True,
+                                state=SlotState.MISSING,
+                                satisfied=False,
+                                reason_code=ReasonCode.DOC_ABSENT.value,
+                                reason=f"Required {display_name} is missing.",
+                                needs_review=False,
+                                action_required=True,
+                            )
+                        )
+                    else:
+                        slot_statuses.append(
+                            SlotStatusSummary(
+                                slot_id=s_name,
+                                display_name=display_name,
+                                scheme_id=self.pack.pack_id,
+                                required=False,
+                                state=SlotState.OPTIONAL_ABSENT,
+                                satisfied=False,
+                                reason_code=None,
+                                reason="Optional document not provided; not required for completeness.",
+                                needs_review=False,
+                                action_required=False,
+                            )
+                        )
+                elif dt in mismatched_slots:
+                    sf = slot_finding_by_doc.get(dt.value)
+                    is_wrong = bool(sf and getattr(sf, "_is_wrong_type", False))
+                    detected = doc.detected_type.value if getattr(doc, "detected_type", None) else None
+                    slot_statuses.append(
+                        SlotStatusSummary(
+                            slot_id=s_name,
+                            display_name=display_name,
+                            scheme_id=self.pack.pack_id,
+                            required=s_def.required,
+                            state=SlotState.MISMATCHED if is_wrong else SlotState.UNCERTAIN,
+                            satisfied=False,
+                            assigned_document=assigned_name,
+                            detected_type=detected,
+                            reason_code=(
+                                ReasonCode.WRONG_DOCUMENT_TYPE.value
+                                if is_wrong
+                                else ReasonCode.EVIDENCE_UNCERTAIN.value
+                            ),
+                            reason=sf.message if sf else "Document slot verification requires review.",
+                            needs_review=True,
+                            action_required=True,
+                        )
+                    )
+                elif doc.status in ("UNREADABLE", "CORRUPTED"):
+                    slot_statuses.append(
+                        SlotStatusSummary(
+                            slot_id=s_name,
+                            display_name=display_name,
+                            scheme_id=self.pack.pack_id,
+                            required=s_def.required,
+                            state=SlotState.UNCERTAIN,
+                            satisfied=False,
+                            assigned_document=assigned_name,
+                            reason_code=ReasonCode.INSUFFICIENT_DATA.value,
+                            reason=f"Uploaded document is {doc.status.lower()} and cannot be verified.",
+                            needs_review=True,
+                            action_required=True,
+                        )
+                    )
+                else:
+                    slot_statuses.append(
+                        SlotStatusSummary(
+                            slot_id=s_name,
+                            display_name=display_name,
+                            scheme_id=self.pack.pack_id,
+                            required=s_def.required,
+                            state=SlotState.VALID,
+                            satisfied=True,
+                            assigned_document=assigned_name,
+                            detected_type=doc.detected_type.value if getattr(doc, "detected_type", None) else dt.value,
+                            reason_code=ReasonCode.CONFIRMED_OK.value,
+                            reason=f"{display_name} verified in assigned slot.",
+                            needs_review=False,
+                            action_required=False,
+                        )
+                    )
+
+        # Surface any uploaded documents whose type is not declared in pack doc_slots
+        for doc_key, doc in documents.items():
+            if doc is None or doc.status == "MISSING":
+                continue
+            dt_key = doc_key if isinstance(doc_key, DocumentType) else resolve_doc_type(str(doc_key))
+            if dt_key is not None and dt_key not in configured_doc_types:
+                key_str = dt_key.value
+                slot_statuses.append(
+                    SlotStatusSummary(
+                        slot_id=key_str.lower(),
+                        display_name=DOC_TYPE_LABELS.get(dt_key, key_str),
+                        scheme_id=self.pack.pack_id,
+                        required=False,
+                        state=SlotState.UNSUPPORTED,
+                        satisfied=False,
+                        assigned_document=os.path.basename(doc.file_path) if doc.file_path else None,
+                        detected_type=key_str,
+                        reason_code=ReasonCode.EVIDENCE_UNCERTAIN.value,
+                        reason=f"Document type '{key_str}' is not configured for scheme '{self.pack.pack_id}'.",
+                        needs_review=True,
+                        action_required=False,
+                    )
+                )
 
         context = ExecutionContext(
             as_of=effective_as_of,
@@ -531,5 +726,6 @@ class PackExecutionEngine:
             timestamp=audit_ts,
             as_of=effective_as_of.isoformat(),
             pack_status=self.pack.status.value,
+            slot_statuses=slot_statuses,
             legacy_readiness_score_snapshot=score,
         )

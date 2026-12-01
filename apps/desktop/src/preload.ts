@@ -10,7 +10,8 @@ import type {
   EngineHealth,
   ExportReportOptions,
   ExportReportResult,
-  PacketDescriptor
+  PacketDescriptor,
+  ReplaceWorkflowDocumentOptions
 } from "./shared/types.ts";
 
 const desktopBridge: DocuReadyBridge = Object.freeze({
@@ -19,6 +20,56 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
 
   async getEngineHealth(): Promise<EngineHealth> {
     return await ipcRenderer.invoke("engine:get-health");
+  },
+
+  async listSchemes() {
+    return await ipcRenderer.invoke("schemes:list");
+  },
+
+  async startApplication(schemeId: string, asOf?: string) {
+    return await ipcRenderer.invoke("workflow:start", { schemeId, asOf });
+  },
+
+  async selectScheme(appId: string, schemeId: string) {
+    return await ipcRenderer.invoke("workflow:select-scheme", { appId, schemeId });
+  },
+
+  async addWorkflowDocuments(appId: string, documentIds: string[]) {
+    return await ipcRenderer.invoke("workflow:add-documents", { appId, documentIds });
+  },
+
+  async validateWorkflowDocuments(appId: string, asOf?: string) {
+    if (asOf !== undefined) {
+      return await ipcRenderer.invoke("workflow:validate", { appId, asOf });
+    }
+    return await ipcRenderer.invoke("workflow:validate", appId);
+  },
+
+  async executeWorkflowScheme(appId: string, asOf?: string) {
+    if (asOf !== undefined) {
+      return await ipcRenderer.invoke("workflow:execute", { appId, asOf });
+    }
+    return await ipcRenderer.invoke("workflow:execute", appId);
+  },
+
+  async replaceWorkflowDocument(options: ReplaceWorkflowDocumentOptions) {
+    if (!options || typeof options !== "object" || Array.isArray(options)) {
+      throw new Error("replaceWorkflowDocument requires an options object.");
+    }
+    if (typeof options.appId !== "string" || !options.appId.trim()) {
+      throw new Error("replaceWorkflowDocument requires a valid appId.");
+    }
+    if (typeof options.documentId !== "string" || !options.documentId.trim()) {
+      throw new Error("replaceWorkflowDocument requires a valid documentId.");
+    }
+    if (options.reaudit !== undefined && typeof options.reaudit !== "boolean") {
+      throw new Error("replaceWorkflowDocument reaudit must be a boolean.");
+    }
+    return await ipcRenderer.invoke("workflow:replace-document", options);
+  },
+
+  async getWorkflowSession(appId: string) {
+    return await ipcRenderer.invoke("workflow:get-session", appId);
   },
 
   async selectDocuments(): Promise<DocumentDescriptor[]> {
@@ -38,7 +89,7 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
     }
     return await ipcRenderer.invoke("packet:create", {
       documentIds: options.documentIds,
-      schemeId: options.schemeId || "general_scholarship",
+      schemeId: options.schemeId || "generic.demo",
       asOf: options.asOf
     });
   },

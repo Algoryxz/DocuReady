@@ -191,7 +191,8 @@ def test_packaged_sidecar_end_to_end_audit(
             "params": {
                 "packet_dir": str(packet_dir),
                 "packet_id": packet_name,
-                "as_of": "2026-11-16"
+                "as_of": "2026-11-16",
+                "use_legacy_validator": True,
             }
         }
         stdout, stderr = proc.communicate(input=json.dumps(audit_req) + "\n", timeout=30)
@@ -228,8 +229,79 @@ def test_packaged_sidecar_end_to_end_audit(
         proc.kill()
 
 
-# ---------------------------------------------------------------------------
-# 4. SECURITY BOUNDARY & PRIVACY UNDER PACKAGED RUNTIME
+def test_packaged_sidecar_default_pack_engine(tmp_path: Path) -> None:
+    """Verifies that the packaged sidecar defaults to PackExecutionEngine (generic.demo) without legacy flags."""
+    if not PACKAGED_SIDECAR.is_file():
+        pytest.skip("Packaged sidecar binary missing")
+
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    packet_name = "pkt_01_clean"
+    packet_dir = workspace_root / packet_name
+    packet_dir.mkdir()
+
+    source_dir = REPO_ROOT / "synthetic_data" / packet_name
+    assert source_dir.is_dir(), f"Synthetic packet missing: {source_dir}"
+    for f in source_dir.glob("*.pdf"):
+        shutil.copy(f, packet_dir / f.name)
+
+    clean_env = {
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+        "PATH": r"C:\Windows\system32;C:\Windows",
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "DOCUREADY_WORKSPACE_ROOT": str(workspace_root),
+        "DOCUREADY_RESOURCES_DIR": str(RESOURCES_DIR),
+        "DOCUREADY_TESSERACT_PATH": str(PACKAGED_TESSERACT),
+        "TESSDATA_PREFIX": str(PACKAGED_TESSDATA),
+        "DOCUREADY_REQUIRE_BUNDLED_OCR": "1",
+    }
+
+    proc = subprocess.Popen(
+        [str(PACKAGED_SIDECAR)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=clean_env,
+    )
+
+    try:
+        audit_req = {
+            "protocol": 1,
+            "id": "req-audit-pack-default",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(packet_dir),
+                "packet_id": packet_name,
+                "as_of": "2026-11-16",
+            },
+        }
+        stdout, stderr = proc.communicate(input=json.dumps(audit_req) + "\n", timeout=30)
+        lines = [l.strip() for l in stdout.splitlines() if l.strip()]
+
+        resp_frame = None
+        for line in lines:
+            try:
+                data = json.loads(line)
+                if data.get("id") == "req-audit-pack-default":
+                    resp_frame = data
+            except json.JSONDecodeError:
+                continue
+
+        assert resp_frame is not None, f"Response frame not found. stderr: {stderr}"
+        assert resp_frame["ok"] is True, f"Sidecar failed: {resp_frame}"
+        audit = resp_frame["result"]["audit"]
+
+        assert audit["scheme_name"] == "generic.demo"
+        assert audit["overall_status"] == "NEEDS_CHECKS"
+        assert audit["readiness_score"] == 70
+        rule_ids = {f["rule_id"] for f in audit["findings"]}
+        assert "RULE-DOC-01" in rule_ids
+        assert "RULE-NAME-01" in rule_ids
+        assert "RULE-NAME-PASS" not in rule_ids
+    finally:
+        proc.kill()
 # ---------------------------------------------------------------------------
 
 def test_packaged_sidecar_enforces_workspace_root_boundary(tmp_path: Path) -> None:

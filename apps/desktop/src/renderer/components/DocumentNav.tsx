@@ -1,5 +1,5 @@
 import React from "react";
-import type { DocumentDescriptor } from "../../shared/types.ts";
+import type { DocumentDescriptor, SlotStatusSummary } from "../../shared/types.ts";
 
 export interface DocumentNavProps {
   documents: DocumentDescriptor[];
@@ -9,6 +9,7 @@ export interface DocumentNavProps {
     string,
     { pass: number; fail: number; warn: number }
   >;
+  slotStatuses?: SlotStatusSummary[];
   isAuditing?: boolean;
 }
 
@@ -23,6 +24,7 @@ export const DocumentNav: React.FC<DocumentNavProps> = ({
   activeDocumentId,
   onSelectDocument,
   findingCountsByDocument = {},
+  slotStatuses = [],
   isAuditing = false
 }) => {
   return (
@@ -94,6 +96,39 @@ export const DocumentNav: React.FC<DocumentNavProps> = ({
           })
         )}
       </div>
+
+      {slotStatuses.length > 0 && (
+        <div className="slot-checklist-section" aria-label="Scheme document slots">
+          <div className="panel-header">
+            <h4 className="panel-title">Scheme Slots</h4>
+            <span className="badge count-badge">{slotStatuses.length}</span>
+          </div>
+          <ul className="slot-checklist">
+            {slotStatuses.map((slot) => (
+              <li
+                key={slot.slot_id}
+                className={`slot-item slot-state-${slot.state.toLowerCase()}`}
+              >
+                <div className="slot-item-header">
+                  <span className="slot-name">{slot.display_name}</span>
+                  <span className={`badge ${slot.required ? "badge-required" : "badge-optional"}`}>
+                    {slot.required ? "Required" : "Optional"}
+                  </span>
+                </div>
+                <div className="slot-item-meta">
+                  <span className="badge slot-state-badge">{slot.state}</span>
+                  {slot.assigned_document && (
+                    <span className="slot-assigned-doc" title={slot.assigned_document}>
+                      {slot.assigned_document}
+                    </span>
+                  )}
+                </div>
+                {slot.reason && <p className="slot-reason">{slot.reason}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </aside>
   );
 };
