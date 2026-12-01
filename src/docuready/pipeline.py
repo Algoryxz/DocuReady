@@ -281,6 +281,14 @@ class AuditPipeline:
             if duplicate_slots is not None
             else self._resolve_source_duplicate_slots(current_docs, source_packet_id)
         )
+        replaced_doc = current_docs.get(doc_type)
+        if replaced_doc is not None:
+            replaced_name = os.path.basename(replaced_doc.file_path)
+            duplicate_files = effective_duplicates.get(doc_type, [])
+            for index, name in enumerate(duplicate_files):
+                if name == replaced_name:
+                    duplicate_files[index] = os.path.basename(replacement_file_path)
+                    break
 
         generation_ts = datetime.now().isoformat()
         if self.execution_mode == "pack" and self.engine is not None:

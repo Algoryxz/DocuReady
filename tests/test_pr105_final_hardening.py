@@ -604,7 +604,16 @@ def test_cross_script_returns_review_not_fail() -> None:
     assert res["type"] == "CROSS_SCRIPT_TRANSLITERATION_REVIEW"
 
 
-def test_replace_document_and_reaudit_preserves_duplicate_slots_across_new_packet_id(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("doc_type", "replacement_name", "expected_duplicates"),
+    [
+        (DocumentType.APPLICATION_FORM, "application_form_v2.pdf", ["income_cert.pdf", "income_cert_extra.pdf"]),
+        (DocumentType.INCOME_CERT, "income_cert_v2.pdf", ["income_cert_v2.pdf", "income_cert_extra.pdf"]),
+    ],
+)
+def test_replace_document_and_reaudit_preserves_duplicate_slots_across_new_packet_id(
+    tmp_path: Path, doc_type: DocumentType, replacement_name: str, expected_duplicates: list[str],
+) -> None:
     pkt = tmp_path / "pkt_dup2"
     pkt.mkdir()
     _make_pdf(
@@ -613,23 +622,26 @@ def test_replace_document_and_reaudit_preserves_duplicate_slots_across_new_packe
     )
     _make_pdf(pkt / "income_cert.pdf", "Applicant Name: Priya Nair\nAnnual Family Income: 95000\nIssue Date: 01/01/2026")
     _make_pdf(pkt / "income_cert_extra.pdf", "Applicant Name: Priya Nair\nAnnual Family Income: 95000\nIssue Date: 01/01/2026")
-    new_app = _make_pdf(
-        tmp_path / "application_form_v2.pdf",
-        "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
-    )
+    source_name = "income_cert.pdf" if doc_type == DocumentType.INCOME_CERT else "application_form.pdf"
+    replacement = tmp_path / replacement_name
+    replacement.write_bytes((pkt / source_name).read_bytes())
 
     pipeline = AuditPipeline(pack_dir=str(REPO_ROOT / "packs" / "odisha.subhadra"), as_of=date(2024, 10, 1))
-    _, docs = pipeline.load_and_audit_packet(pkt, packet_id="ORIG_PKT", as_of=date(2024, 10, 1))
+    original, docs = pipeline.load_and_audit_packet(pkt, packet_id="ORIG_PKT", as_of=date(2024, 10, 1))
     # Call with default packet_id="REPLACED_PACKET" without explicit duplicate_slots
     reaudit_res, _ = pipeline.replace_document_and_reaudit(
         current_docs=docs,
-        replacement_file_path=str(new_app),
-        doc_type=DocumentType.APPLICATION_FORM,
+        replacement_file_path=str(replacement),
+        doc_type=doc_type,
         as_of=date(2024, 10, 1),
     )
     dup_slot = next(s for s in reaudit_res.slot_statuses if s.slot_id == "income_certificate")
     assert dup_slot.state.value == "DUPLICATE"
-    assert len(dup_slot.duplicate_documents) == 2
+    assert dup_slot.duplicate_documents == expected_duplicates
+    original_slot = next(s for s in original.slot_statuses if s.slot_id == "income_certificate")
+    assert dup_slot.reason_code == original_slot.reason_code == "EVIDENCE_UNCERTAIN"
+    finding = next(f for f in reaudit_res.findings if f.rule_id == "RULE-SLOT-DUP")
+    assert [e.file_name for e in finding.evidence] == expected_duplicates
 
 
 def test_redacted_evidence_emits_distinct_opaque_document_refs() -> None:
