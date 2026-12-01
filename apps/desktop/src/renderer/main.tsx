@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { findMatchingDocumentForEvidence, normalizeFindingsAndEvidence } from "../shared/evidence.ts";
 import type {
@@ -55,6 +55,7 @@ function App(): React.JSX.Element {
   const [replacementStatus, setReplacementStatus] = useState<"idle" | "running" | "succeeded" | "failed">("idle");
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
   const [desktopDocIdByBackendDocId, setDesktopDocIdByBackendDocId] = useState<Record<string, string>>({});
+  const sessionGenerationRef = useRef<number>(0);
 
   useEffect(() => {
     // Initial health check
@@ -443,6 +444,7 @@ function App(): React.JSX.Element {
       setWorkflowStage("EXECUTING_SCHEME");
     }
 
+    const opGen = sessionGenerationRef.current;
     const prevHistoryCount = (appSession.replacement_history || []).length;
     try {
       const updated = await window.docureadyDesktop.replaceWorkflowDocument({
@@ -451,6 +453,9 @@ function App(): React.JSX.Element {
         targetDocId: replacementTargetDocId,
         reaudit: replacementReaudit
       });
+      if (sessionGenerationRef.current !== opGen) {
+        return;
+      }
       setCurrentPacket(null);
       setAppSession(updated);
       setWorkflowStage(updated.stage);
@@ -488,6 +493,9 @@ function App(): React.JSX.Element {
         handleSelectFinding(updated.audit_result.findings[0].rule_id);
       }
     } catch (err) {
+      if (sessionGenerationRef.current !== opGen) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setAuditResult(null);
       setAuditSourceId(null);
@@ -501,6 +509,9 @@ function App(): React.JSX.Element {
         setWorkflowStage("RECOVERABLE_ERROR");
         try {
           const refreshed = await window.docureadyDesktop.getWorkflowSession(appSession.app_id);
+          if (sessionGenerationRef.current !== opGen) {
+            return;
+          }
           setAppSession(refreshed);
           setWorkflowStage(refreshed.stage);
           setAuditResult(refreshed.audit_result ?? null);
@@ -541,17 +552,51 @@ function App(): React.JSX.Element {
   };
 
   const handleRefreshSession = async () => {
+    const opGen = sessionGenerationRef.current;
     try {
       setErrorMessage(null);
-      const session = appSession
+      let session = appSession
         ? await window.docureadyDesktop.getWorkflowSession(appSession.app_id)
         : await window.docureadyDesktop.startApplication(schemeId, asOfDate);
+      if (sessionGenerationRef.current !== opGen) return;
+      if (!appSession && documents.length > 0) {
+        const uploadRes = await window.docureadyDesktop.addWorkflowDocuments(
+          session.app_id,
+          documents.map((d) => d.id)
+        );
+        if (sessionGenerationRef.current !== opGen) return;
+        if (uploadRes?.session) {
+          session = uploadRes.session;
+        }
+        const acceptedIds = uploadRes?.acceptedDocumentIds || [];
+        const acceptedSet = new Set(acceptedIds);
+        const acceptedDocs = documents.filter((d) => acceptedSet.has(d.id));
+        setDocuments(acceptedDocs);
+        if (acceptedDocs.length > 0 && session.documents) {
+          const nextMap: Record<string, string> = {};
+          const usedBackendIds = new Set<string>();
+          for (const doc of acceptedDocs) {
+            const backendDoc = session.documents.find(
+              (sd) =>
+                sd.state === "ACTIVE" &&
+                !usedBackendIds.has(sd.doc_id) &&
+                sd.file_name === doc.name
+            );
+            if (backendDoc) {
+              usedBackendIds.add(backendDoc.doc_id);
+              nextMap[backendDoc.doc_id] = doc.id;
+            }
+          }
+          setDesktopDocIdByBackendDocId(nextMap);
+        }
+      }
       setCurrentPacket(null);
       setAppSession(session);
       setWorkflowStage(session.stage);
       setAuditResult(session.audit_result ?? null);
       setAuditSourceId(session.audit_result ? session.app_id : null);
     } catch (err) {
+      if (sessionGenerationRef.current !== opGen) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
         setAppSession(null);
@@ -614,6 +659,7 @@ function App(): React.JSX.Element {
   const handleClearSession = async () => {
     try {
       await window.docureadyDesktop.clearSession();
+      sessionGenerationRef.current += 1;
       setDocuments([]);
       setCurrentPacket(null);
       setAppSession(null);
@@ -634,6 +680,7 @@ function App(): React.JSX.Element {
       setActiveDocumentBytes(null);
       setSelectedRuleId(null);
       setSelectedEvidenceId(null);
+      setTargetPage(1);
       setBytesCache({});
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));

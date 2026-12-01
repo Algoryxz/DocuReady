@@ -72,7 +72,7 @@ test("P3 Priority A: registered documents bind to applicant ownership and fail c
       on: () => {},
       addWorkflowDocuments: async (appId: string, paths: string[]) => {
         addCalls.push(`${appId}:${paths.length}`);
-        return { session: { app_id: appId }, upload: { accepted: paths, rejected: [] } };
+        return { session: { app_id: appId }, upload: { accepted: paths.map((p) => path.basename(p)), rejected: [] } };
       },
       replaceWorkflowDocument: async (appId: string) => {
         replaceCalls.push(appId);

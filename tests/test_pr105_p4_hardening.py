@@ -85,13 +85,16 @@ def test_workflow_clear_sessions_retains_locked_sessions_and_retries(tmp_path: P
         with pytest.raises(RuntimeError, match="Incomplete session disposal"):
             mgr.clear_sessions()
 
-    # Failed session was retained, succeeded session was removed
-    assert s1.app_id in mgr._sessions
+    # Failed session was quarantined (not usable via _sessions), succeeded session was removed
+    assert s1.app_id not in mgr._sessions
+    assert s1.app_id in mgr._disposal_quarantine
     assert s2.app_id not in mgr._sessions
+    assert s2.app_id not in mgr._disposal_quarantine
 
-    # Retry succeeds and clears remaining session
+    # Retry succeeds and clears remaining quarantined session
     assert mgr.clear_sessions() == 1
     assert mgr._sessions == {}
+    assert mgr._disposal_quarantine == {}
     # Idempotent when empty
     assert mgr.clear_sessions() == 0
 

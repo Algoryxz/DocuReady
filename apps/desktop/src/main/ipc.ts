@@ -123,6 +123,7 @@ export class IpcHandlerRegistry {
         const acceptedDocumentIds = staged.stagedDocIds.filter((_, idx) =>
           acceptedSet.has(staged.stagedFilenames[idx])
         );
+        staged.commit(acceptedDocumentIds);
         return {
           ...res,
           acceptedDocumentIds
@@ -150,15 +151,19 @@ export class IpcHandlerRegistry {
       const valGeneration = isDateChange
         ? this.bumpWorkflowAuditGeneration(cleanAppId)
         : this.getWorkflowAuditGeneration(cleanAppId);
+      if (asOf !== undefined) {
+        this.workflowAsOfByApp.set(cleanAppId, asOf);
+      }
       const session = (await this.sidecarManager.validateWorkflowDocuments(cleanAppId, asOf)) as {
         as_of?: string;
+        audit_stale?: boolean;
         audit_result?: unknown;
       };
-      if (session?.as_of) {
-        this.workflowAsOfByApp.set(cleanAppId, session.as_of);
-      }
       if (this.getWorkflowAuditGeneration(cleanAppId) === valGeneration) {
-        if (session?.audit_result != null) {
+        if (session?.as_of) {
+          this.workflowAsOfByApp.set(cleanAppId, session.as_of);
+        }
+        if (session?.audit_result != null && session.audit_stale !== true) {
           const validated = assertRedactedAuditResult(session.audit_result);
           this.auditResults.set(cleanAppId, {
             jobId: `job-${cleanAppId}`,
@@ -187,15 +192,19 @@ export class IpcHandlerRegistry {
       }
       const cleanAppId = appId.trim();
       const execGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
+      if (asOf !== undefined) {
+        this.workflowAsOfByApp.set(cleanAppId, asOf);
+      }
       const session = (await this.sidecarManager.executeWorkflowScheme(cleanAppId, asOf)) as {
         as_of?: string;
+        audit_stale?: boolean;
         audit_result?: unknown;
       };
-      if (session?.as_of) {
-        this.workflowAsOfByApp.set(cleanAppId, session.as_of);
-      }
       if (this.getWorkflowAuditGeneration(cleanAppId) === execGeneration) {
-        if (session?.audit_result != null) {
+        if (session?.as_of) {
+          this.workflowAsOfByApp.set(cleanAppId, session.as_of);
+        }
+        if (session?.audit_result != null && session.audit_stale !== true) {
           const validated = assertRedactedAuditResult(session.audit_result);
           this.auditResults.set(cleanAppId, {
             jobId: `job-${cleanAppId}`,
@@ -263,6 +272,7 @@ export class IpcHandlerRegistry {
           slotId: cleanSlotId,
           reaudit: reaudit === undefined ? true : reaudit
         })) as { audit_result?: unknown };
+        staged.commit([documentId.trim()]);
         if (this.getWorkflowAuditGeneration(cleanAppId) === replaceGeneration) {
           if (session?.audit_result != null) {
             const validated = assertRedactedAuditResult(session.audit_result);
@@ -445,11 +455,43 @@ export class IpcHandlerRegistry {
           throw new Error("Invalid packetId parameter.");
         }
 
+        const cancelGen = packetId.startsWith("app-")
+          ? this.getWorkflowAuditGeneration(packetId)
+          : undefined;
         const cancelledStatus = await this.sidecarManager.cancelAudit(packetId);
         if (cancelledStatus.status === "cancelled") {
           this.auditResults.set(packetId, cancelledStatus);
           if (packetId.startsWith("pkt-")) {
             await this.workspaceManager.cleanPacket(packetId);
+          } else if (
+            packetId.startsWith("app-") &&
+            this.getWorkflowAuditGeneration(packetId) === cancelGen
+          ) {
+            try {
+              const session = (await this.sidecarManager.getWorkflowSession(packetId)) as {
+                as_of?: string;
+                audit_stale?: boolean;
+                audit_result?: unknown;
+              } | null;
+              if (
+                this.getWorkflowAuditGeneration(packetId) === cancelGen &&
+                session?.audit_result != null &&
+                session.audit_stale !== true
+              ) {
+                const validated = assertRedactedAuditResult(session.audit_result);
+                if (session.as_of) {
+                  this.workflowAsOfByApp.set(packetId, session.as_of);
+                }
+                this.auditResults.set(packetId, {
+                  jobId: cancelledStatus.jobId,
+                  packetId,
+                  status: "completed",
+                  result: validated
+                });
+              }
+            } catch {
+              // Keep cancelledStatus if session inspection fails
+            }
           }
         }
 

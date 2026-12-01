@@ -45,6 +45,8 @@ export interface StoredDocument {
   originalPath: string;
   ownerAppId?: string | null;
   ownerClaimToken?: string | null;
+  pendingClaimAppId?: string | null;
+  pendingClaimToken?: string | null;
 }
 
 export interface StoredPacket {
@@ -178,6 +180,8 @@ export class WorkspaceManager {
     stagedPaths: string[];
     stagedDocIds: string[];
     stagedFilenames: string[];
+    commit: (acceptedDocumentIds?: string[]) => void;
+    release: () => void;
     cleanup: () => Promise<void>;
   }> {
     const cleanAppId = this.validateAppId(appId);
@@ -187,25 +191,63 @@ export class WorkspaceManager {
 
     // Preflight all document IDs and ownership BEFORE creating any staging directory
     const claimToken = crypto.randomUUID();
-    const claimedDocIds = new Set<string>();
+    const reservedDocIds = new Set<string>();
     for (const docId of documentIds) {
       const doc = this.documents.get(docId);
       if (!doc) {
         throw new Error(`Document ID '${docId}' was not found in the current session.`);
       }
-      if (doc.ownerAppId != null && doc.ownerAppId !== cleanAppId) {
+      if (
+        (doc.ownerAppId != null && doc.ownerAppId !== cleanAppId) ||
+        (doc.pendingClaimAppId != null && doc.pendingClaimAppId !== cleanAppId)
+      ) {
         throw new Error(`Document ID '${docId}' is owned by another applicant session.`);
       }
     }
 
     for (const docId of documentIds) {
       const doc = this.documents.get(docId)!;
-      if (doc.ownerAppId == null) {
-        doc.ownerAppId = cleanAppId;
-        doc.ownerClaimToken = claimToken;
-        claimedDocIds.add(docId);
+      if (doc.ownerAppId == null && doc.pendingClaimAppId == null) {
+        doc.pendingClaimAppId = cleanAppId;
+        doc.pendingClaimToken = claimToken;
+        reservedDocIds.add(docId);
       }
     }
+
+    const release = (): void => {
+      for (const docId of reservedDocIds) {
+        const doc = this.documents.get(docId);
+        if (doc && doc.pendingClaimToken === claimToken) {
+          doc.pendingClaimAppId = null;
+          doc.pendingClaimToken = null;
+        }
+      }
+    };
+
+    const commit = (acceptedDocumentIds?: string[]): void => {
+      const acceptedSet = acceptedDocumentIds ? new Set(acceptedDocumentIds) : null;
+      for (const docId of stagedDocIds) {
+        const doc = this.documents.get(docId);
+        if (!doc) {
+          continue;
+        }
+        const ownedOrReservedByMe =
+          doc.pendingClaimToken === claimToken ||
+          (doc.ownerAppId == null && doc.pendingClaimAppId === cleanAppId);
+        if (!ownedOrReservedByMe) {
+          continue;
+        }
+        if (!acceptedSet || acceptedSet.has(docId)) {
+          doc.ownerAppId = cleanAppId;
+          doc.ownerClaimToken = claimToken;
+          doc.pendingClaimAppId = null;
+          doc.pendingClaimToken = null;
+        } else if (doc.pendingClaimToken === claimToken) {
+          doc.pendingClaimAppId = null;
+          doc.pendingClaimToken = null;
+        }
+      }
+    };
 
     let realStagingDir = "";
     const stagedPaths: string[] = [];
@@ -253,13 +295,7 @@ export class WorkspaceManager {
         stagedFilenames.push(filename);
       }
     } catch (err) {
-      for (const docId of claimedDocIds) {
-        const doc = this.documents.get(docId);
-        if (doc && doc.ownerClaimToken === claimToken) {
-          doc.ownerAppId = null;
-          doc.ownerClaimToken = null;
-        }
-      }
+      release();
       if (realStagingDir) {
         await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
       }
@@ -267,10 +303,19 @@ export class WorkspaceManager {
     }
 
     const cleanup = async (): Promise<void> => {
+      release();
       await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
     };
 
-    return { stagingDir: realStagingDir, stagedPaths, stagedDocIds, stagedFilenames, cleanup };
+    return {
+      stagingDir: realStagingDir,
+      stagedPaths,
+      stagedDocIds,
+      stagedFilenames,
+      commit,
+      release,
+      cleanup
+    };
   }
 
   public async getDocumentContent(documentIdOrName: string): Promise<Buffer | null> {

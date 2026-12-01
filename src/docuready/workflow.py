@@ -337,10 +337,12 @@ class ApplicantWorkflowManager:
                 encoding="utf-8",
             )
         self._sessions: Dict[str, _SessionRecord] = {}
+        self._disposal_quarantine: Dict[str, _SessionRecord] = {}
 
     def cleanup_owned_workspace(self) -> bool:
         """Remove internal mkdtemp workspace on orderly shutdown; never delete caller-owned paths."""
         self._sessions.clear()
+        self._disposal_quarantine.clear()
         if not self._owns_base_workspace:
             return False
         if self.base_workspace.exists():
@@ -348,17 +350,26 @@ class ApplicantWorkflowManager:
         return True
 
     def clear_sessions(self) -> int:
-        """Dispose all in-memory applicant sessions only after their per-session workspaces are removed."""
+        """Dispose all in-memory applicant sessions, quarantining any partially failed deletions."""
         cleared = 0
         failed: list[str] = []
+        pending: list[tuple[str, _SessionRecord]] = []
         for app_id, rec in list(self._sessions.items()):
+            del self._sessions[app_id]
+            self._disposal_quarantine[app_id] = rec
+            pending.append((app_id, rec))
+        for app_id, rec in list(self._disposal_quarantine.items()):
+            if all(existing_id != app_id for existing_id, _ in pending):
+                pending.append((app_id, rec))
+
+        for app_id, rec in pending:
             if rec.workspace_dir.exists():
                 try:
                     shutil.rmtree(rec.workspace_dir)
                 except OSError as exc:
                     failed.append(f"{app_id}: {exc}")
                     continue
-            del self._sessions[app_id]
+            self._disposal_quarantine.pop(app_id, None)
             cleared += 1
         if failed:
             raise RuntimeError(
@@ -787,9 +798,22 @@ class ApplicantWorkflowManager:
                 shutil.move(str(old_active_path), str(archived_abs))
                 moved_old = True
                 shutil.move(str(temp_staged), str(new_active_path))
-            except Exception:
+            except Exception as move_exc:
                 if moved_old and archived_abs.exists() and not old_active_path.exists():
-                    shutil.move(str(archived_abs), str(old_active_path))
+                    try:
+                        shutil.move(str(archived_abs), str(old_active_path))
+                    except Exception as restore_exc:
+                        rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
+                        rec.state.audit_result = None
+                        rec.state.audit_stale = True
+                        rec.state.last_error = (
+                            f"Replacement failed and original file restoration failed: {restore_exc}"
+                        )
+                        target_doc.archived_path = archived_rel
+                        raise RuntimeError(
+                            f"Replacement failed ({move_exc}) and original file restoration failed ({restore_exc}); "
+                            "session requires repair or reset."
+                        ) from restore_exc
                 raise
         finally:
             if temp_staged.exists():

@@ -78,7 +78,14 @@ export class SidecarManager extends EventEmitter {
   > = new Map();
   private pendingAuditsByReqId: Map<
     string,
-    { targetId: string; jobId: string; settled: Promise<void> }
+    {
+      targetId: string;
+      jobId: string;
+      settled: Promise<void>;
+      markSettled: () => void;
+      cancelling?: boolean;
+      timedOutError?: Error;
+    }
   > = new Map();
   private activeAuditReqIdsByTarget: Map<string, string[]> = new Map();
   private sidecarScriptPath: string;
@@ -304,9 +311,16 @@ export class SidecarManager extends EventEmitter {
   private rejectAllPending(err: Error): void {
     for (const [id, req] of Array.from(this.pendingRequests.entries())) {
       clearTimeout(req.timeoutTimer);
-      req.reject(err);
       this.pendingRequests.delete(id);
+      this.clearActiveAuditByReqId(id);
+      req.reject(err);
+      req.markSettled();
     }
+    for (const entry of Array.from(this.pendingAuditsByReqId.values())) {
+      entry.markSettled();
+    }
+    this.pendingAuditsByReqId.clear();
+    this.activeAuditReqIdsByTarget.clear();
   }
 
   private handleStdoutLine(line: string): void {
@@ -343,6 +357,10 @@ export class SidecarManager extends EventEmitter {
         pending.markSettled();
         return;
       }
+      if (reqId && this.pendingAuditsByReqId.has(reqId)) {
+        this.clearActiveAuditByReqId(reqId);
+        return;
+      }
     } catch {
       console.error("[sidecar:parse_error] Invalid JSON from sidecar stdout");
     }
@@ -367,6 +385,7 @@ export class SidecarManager extends EventEmitter {
         this.activeAuditReqIdsByTarget.delete(entry.targetId);
       }
     }
+    entry.markSettled();
   }
 
   private rejectPendingRequest(reqId: string, error: Error): boolean {
@@ -411,9 +430,19 @@ export class SidecarManager extends EventEmitter {
       });
 
       const timeoutTimer = setTimeout(() => {
+        const auditEntry = this.pendingAuditsByReqId.get(id);
+        const timeoutErr = new Error(`Sidecar request '${method}' timed out after ${timeoutMs}ms`);
+        if (auditEntry) {
+          if (auditEntry.cancelling) {
+            auditEntry.timedOutError = timeoutErr;
+            return;
+          }
+          this.pendingRequests.delete(id);
+          reject(timeoutErr);
+          return;
+        }
         this.pendingRequests.delete(id);
-        this.clearActiveAuditByReqId(id);
-        reject(new Error(`Sidecar request '${method}' timed out after ${timeoutMs}ms`));
+        reject(timeoutErr);
         markSettled();
       }, timeoutMs);
 
@@ -423,7 +452,8 @@ export class SidecarManager extends EventEmitter {
         this.pendingAuditsByReqId.set(id, {
           targetId,
           jobId: options.jobId || `job-${targetId}`,
-          settled
+          settled,
+          markSettled
         });
         const existingList = this.activeAuditReqIdsByTarget.get(targetId) || [];
         existingList.push(id);
@@ -716,47 +746,58 @@ export class SidecarManager extends EventEmitter {
     }
   }
 
-  public async cancelAudit(packetId: string): Promise<AuditStatusResponse> {
-    if (packetId === "all") {
-      const activeTargets = Array.from(this.activeAuditReqIdsByTarget.keys());
-      if (activeTargets.length === 0) {
-        return {
-          jobId: "job-all",
-          packetId: "all",
-          status: "failed",
-          error: {
-            code: "NO_ACTIVE_AUDIT",
-            message: "No matching active or queued audit found."
-          }
-        };
-      }
-      for (const target of activeTargets) {
-        await this.cancelAudit(target);
-      }
-      return {
-        jobId: "job-all",
-        packetId: "all",
-        status: "cancelled"
-      };
+  private async waitForChildExit(child: ChildProcess, timeoutMs: number = 1500): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
     }
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(killTimer);
+        clearTimeout(hardTimer);
+        child.removeListener("exit", finish);
+        child.removeListener("close", finish);
+        resolve();
+      };
+      child.once("exit", finish);
+      child.once("close", finish);
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore kill errors
+        }
+      }, timeoutMs);
+      const hardTimer = setTimeout(finish, timeoutMs + 1000);
+    });
+  }
 
-    const reqIds = [...(this.activeAuditReqIdsByTarget.get(packetId) || [])];
-    const activeReqId = reqIds[0];
+  private async cancelSingleRequest(
+    targetId: string,
+    activeReqId?: string
+  ): Promise<AuditStatusResponse> {
     const activeInfo = activeReqId ? this.pendingAuditsByReqId.get(activeReqId) : undefined;
-    const activeJobId = activeInfo?.jobId || this.currentAuditJobId || `job-${packetId}`;
+    const activeJobId = activeInfo?.jobId || this.currentAuditJobId || `job-${targetId}`;
     if (this.currentAuditJobId === activeJobId) {
       this.currentAuditJobId = null;
+    }
+
+    const recoveringChild = this.child;
+    if (activeInfo) {
+      activeInfo.cancelling = true;
     }
 
     // Cooperatively cancel the matching active/queued Python operation without killing the persistent sidecar
     // and without prematurely rejecting the pending request before Python finishes touching staged files.
     let cooperativeOk = false;
     let noMatchingOperation = false;
-    if (this.child && !this.child.killed) {
+    if (recoveringChild && !recoveringChild.killed) {
       try {
         const res = await this.sendRequest(
           "cancel_audit",
-          { target_id: packetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
+          { target_id: targetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
           3000
         );
         if (res.ok && res.result?.cancelled) {
@@ -771,11 +812,12 @@ export class SidecarManager extends EventEmitter {
 
     if (noMatchingOperation) {
       if (activeInfo) {
+        activeInfo.cancelling = false;
         await Promise.race([activeInfo.settled, new Promise((r) => setTimeout(r, 1000))]);
       }
       return {
         jobId: activeJobId,
-        packetId,
+        packetId: targetId,
         status: "failed",
         error: {
           code: "NO_ACTIVE_AUDIT",
@@ -792,31 +834,38 @@ export class SidecarManager extends EventEmitter {
       if (settledInTime) {
         return {
           jobId: activeJobId,
-          packetId,
+          packetId: targetId,
           status: "cancelled"
         };
       }
       cooperativeOk = false;
     }
 
-    if (!cooperativeOk && this.child) {
+    if (!cooperativeOk && recoveringChild) {
       try {
-        await this.sendRequest("shutdown", {}, 1500).catch(() => {});
+        if (this.child === recoveringChild && !recoveringChild.killed) {
+          await this.sendRequest("shutdown", {}, 1500).catch(() => {});
+        }
       } finally {
         try {
-          this.child?.kill("SIGTERM");
+          recoveringChild.kill("SIGTERM");
         } catch {
           // Ignore kill errors
         }
-        this.child = null;
+        await this.waitForChildExit(recoveringChild);
+        if (this.child === recoveringChild) {
+          this.child = null;
+        }
         if (activeReqId) {
           this.rejectPendingRequest(activeReqId, new Error("Audit was cancelled via sidecar recovery."));
         }
-        await this.start().catch(() => {});
+        if (!this.child && !this.isShuttingDown) {
+          await this.start().catch(() => {});
+        }
       }
       return {
         jobId: activeJobId,
-        packetId,
+        packetId: targetId,
         status: "failed",
         error: {
           code: "CANCEL_RECOVERY",
@@ -827,9 +876,81 @@ export class SidecarManager extends EventEmitter {
 
     return {
       jobId: activeJobId,
+      packetId: targetId,
+      status: "cancelled"
+    };
+  }
+
+  private aggregateCancelResults(
+    packetId: string,
+    jobId: string,
+    outcomes: AuditStatusResponse[]
+  ): AuditStatusResponse {
+    const hardFailure = outcomes.find(
+      (res) => res.status === "failed" && res.error?.code !== "NO_ACTIVE_AUDIT"
+    );
+    if (hardFailure) {
+      return {
+        jobId,
+        packetId,
+        status: "failed",
+        error: hardFailure.error || {
+          code: "CANCEL_FAILED",
+          message: "Failed to cancel one or more active audits."
+        }
+      };
+    }
+    const anyCancelled = outcomes.some((res) => res.status === "cancelled");
+    if (!anyCancelled) {
+      return {
+        jobId,
+        packetId,
+        status: "failed",
+        error: {
+          code: "NO_ACTIVE_AUDIT",
+          message: "No matching active or queued audit found."
+        }
+      };
+    }
+    return {
+      jobId,
       packetId,
       status: "cancelled"
     };
+  }
+
+  public async cancelAudit(packetId: string): Promise<AuditStatusResponse> {
+    if (packetId === "all") {
+      const reqSnapshot = Array.from(this.pendingAuditsByReqId.entries()).map(
+        ([reqId, info]) => ({ reqId, targetId: info.targetId })
+      );
+      if (reqSnapshot.length === 0) {
+        return {
+          jobId: "job-all",
+          packetId: "all",
+          status: "failed",
+          error: {
+            code: "NO_ACTIVE_AUDIT",
+            message: "No matching active or queued audit found."
+          }
+        };
+      }
+      const outcomes: AuditStatusResponse[] = [];
+      for (const item of reqSnapshot) {
+        outcomes.push(await this.cancelSingleRequest(item.targetId, item.reqId));
+      }
+      return this.aggregateCancelResults("all", "job-all", outcomes);
+    }
+
+    const reqIds = [...(this.activeAuditReqIdsByTarget.get(packetId) || [])];
+    if (reqIds.length <= 1) {
+      return await this.cancelSingleRequest(packetId, reqIds[0]);
+    }
+    const outcomes: AuditStatusResponse[] = [];
+    for (const reqId of reqIds) {
+      outcomes.push(await this.cancelSingleRequest(packetId, reqId));
+    }
+    return this.aggregateCancelResults(packetId, `job-${packetId}`, outcomes);
   }
 
   public async shutdown(): Promise<void> {

@@ -223,17 +223,26 @@ test("P4 Priority C1-C2 & D3: preflight before mkdir, reservation-safe rollback,
     const entriesAfterErr = await fs.readdir(wsRoot);
     assert.strictEqual(entriesAfterErr.some((n) => n.startsWith("wf-stage-")), false);
 
-    // C2: Concurrent staging calls for same applicant: Call A fails after Call B succeeds -> B's ownership stays intact
+    // C2: Concurrent staging calls for same applicant: Call A claims doc1, Call B commits doc1,
+    // then Call A fails on docBad -> Call A's rollback MUST NOT release B's committed ownership
     const fBad = path.join(tmpWs, "bad_later.pdf");
     await fs.writeFile(fBad, Buffer.from("%PDF-1.4\n%bad\n"));
     const docBad = await ws.registerDocument(fBad);
     assert.ok(docBad);
-    // Delete fBad from disk so Call A fails during realpath/copy AFTER Call B claims doc1
+    // Delete fBad from disk so Call A fails during realpath/copy AFTER claiming doc1
     await fs.unlink(fBad);
 
+    const callAResult = ws
+      .stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1.id, docBad.id])
+      .then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
     const stagedB = await ws.stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1.id]);
-    await assert.rejects(ws.stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1.id, docBad.id]));
+    stagedB.commit([doc1.id]);
     await stagedB.cleanup();
+    const resA = await callAResult;
+    assert.strictEqual(resA.ok, false);
 
     // Foreign applicant B must still be blocked from claiming doc1 (Call A's rollback did NOT release B's claim)
     await assert.rejects(
@@ -261,7 +270,6 @@ test("P4 Priority C1-C2 & D3: preflight before mkdir, reservation-safe rollback,
 
 test("P4 Priority B2: cancelAudit waits for Python terminal response before staged replacement cleanup", async () => {
   const prevPython = process.env.PYTHON_EXECUTABLE;
-  const prevPythonPath = process.env.PYTHONPATH;
   const venvPy = path.join(repoRoot, ".venv", "Scripts", "python.exe");
   const siblingVenvPy = path.resolve(repoRoot, "../DocuReady/.venv/Scripts/python.exe");
   for (const cand of [venvPy, siblingVenvPy]) {
@@ -273,38 +281,58 @@ test("P4 Priority B2: cancelAudit waits for Python terminal response before stag
       // continue
     }
   }
-  process.env.PYTHONPATH = path.join(repoRoot, "src");
 
   const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p4-b2-"));
   let sidecar: SidecarManager | null = null;
   let ws: WorkspaceManager | null = null;
   try {
+    const mockSidecarPath = path.join(tmpWs, "mock_held_sidecar.py");
+    await fs.writeFile(
+      mockSidecarPath,
+      [
+        "import json, sys",
+        "held_rep_id = None",
+        "for line in sys.stdin:",
+        "    line = line.strip()",
+        "    if not line:",
+        "        continue",
+        "    req = json.loads(line)",
+        "    rid = req.get('id')",
+        "    method = req.get('method')",
+        "    if method == 'workflow_replace_document':",
+        "        held_rep_id = rid",
+        "        continue",
+        "    if method == 'cancel_audit':",
+        "        print(json.dumps({'protocol': 1, 'id': rid, 'ok': True, 'result': {'cancelled': True}}), flush=True)",
+        "        continue",
+        "    if method == 'release_held_reply':",
+        "        if held_rep_id is not None:",
+        "            print(json.dumps({'protocol': 1, 'id': held_rep_id, 'ok': False, 'error': {'code': 'AUDIT_CANCELLED', 'message': 'Cancelled'}}), flush=True)",
+        "            held_rep_id = None",
+        "        print(json.dumps({'protocol': 1, 'id': rid, 'ok': True, 'result': {'released': True}}), flush=True)",
+        "        continue",
+        "    if method == 'shutdown':",
+        "        print(json.dumps({'protocol': 1, 'id': rid, 'ok': True, 'result': {'shutdown': True}}), flush=True)",
+        "        break",
+        "    print(json.dumps({'protocol': 1, 'id': rid, 'ok': True, 'result': {}}), flush=True)",
+      ].join("\n"),
+      "utf-8"
+    );
+
     ws = new WorkspaceManager(tmpWs);
     await ws.initialize();
-    sidecar = new SidecarManager(tmpWs);
+    sidecar = new SidecarManager(tmpWs, mockSidecarPath);
     await sidecar.start();
 
-    const started = (await sidecar.startApplication("generic.demo", "2026-11-16")) as { app_id: string };
     const pktDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
-    const files = (await fs.readdir(pktDir)).filter((f) => f.endsWith(".pdf")).sort();
-    const docIds: string[] = [];
-    for (const f of files) {
-      const d = await ws.registerDocument(path.join(pktDir, f));
-      if (d) docIds.push(d.id);
-    }
-    const staged = await ws.stageWorkflowDocuments(started.app_id, docIds);
-    try {
-      await sidecar.addWorkflowDocuments(started.app_id, staged.stagedPaths);
-    } finally {
-      await staged.cleanup();
-    }
-
     const repDoc = await ws.registerDocument(path.join(pktDir, "income_cert.pdf"));
     assert.ok(repDoc);
-    const repStaged = await ws.stageWorkflowDocuments(started.app_id, [repDoc.id]);
+    const appId = "app-112233445566";
+    const repStaged = await ws.stageWorkflowDocuments(appId, [repDoc.id]);
     let cleanedUp = false;
+    let repSettled = false;
     const repPromise = sidecar
-      .replaceWorkflowDocument(started.app_id, repStaged.stagedPaths[0], {
+      .replaceWorkflowDocument(appId, repStaged.stagedPaths[0], {
         slotId: "income_certificate",
         reaudit: true
       })
@@ -313,11 +341,25 @@ test("P4 Priority B2: cancelAudit waits for Python terminal response before stag
         cleanedUp = true;
       });
     const repHandled = repPromise.then(
-      () => ({ ok: true }),
-      (err: unknown) => ({ ok: false, err })
+      () => {
+        repSettled = true;
+        return { ok: true };
+      },
+      (err: unknown) => {
+        repSettled = true;
+        return { ok: false, err };
+      }
     );
 
-    const cancelRes = await sidecar.cancelAudit(started.app_id);
+    const cancelPromise = sidecar.cancelAudit(appId);
+    // Wait long enough for cancel_audit RPC to be acknowledged while terminal reply is held
+    await new Promise((r) => setTimeout(r, 200));
+    assert.strictEqual(repSettled, false);
+    assert.strictEqual(cleanedUp, false);
+    await fs.access(repStaged.stagedPaths[0]);
+
+    await sidecar.sendRequest("release_held_reply", {});
+    const cancelRes = await cancelPromise;
     assert.strictEqual(cancelRes.status, "cancelled");
     const repOutcome = await repHandled;
     assert.strictEqual(repOutcome.ok, false);
@@ -328,7 +370,5 @@ test("P4 Priority B2: cancelAudit waits for Python terminal response before stag
     await fs.rm(tmpWs, { recursive: true, force: true }).catch(() => {});
     if (prevPython === undefined) delete process.env.PYTHON_EXECUTABLE;
     else process.env.PYTHON_EXECUTABLE = prevPython;
-    if (prevPythonPath === undefined) delete process.env.PYTHONPATH;
-    else process.env.PYTHONPATH = prevPythonPath;
   }
 });
