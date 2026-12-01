@@ -165,7 +165,7 @@ sources:
     clause: "Section 4.2 (Eligibility & Academic Relaxation for Reserved Categories)"
     supports_rule: true
     original_rule_id: "RULE-MRK-01"
-    notes: "Recognizes qualifying examination passing requirements while enforcing statutory category relaxations for reserved category students."
+    notes: "The citation provides context for qualifying examinations. The 50% cutoff and SC/ST exemption are demo policy."
 
 # Mapping note:
 # The validator (src/docuready/rules/validator.py) implements 10 core validation checks:
@@ -360,7 +360,6 @@ rules:
     clause: "Section 4.2 (Eligibility & Academic Relaxation for Reserved Categories)"
     supports_rule: true
     scheme_dependent_params:
-      general_cutoff_pct: 60.0
-      reserved_cutoff_pct: 50.0
-      qualifying_pass_minimum: 33.0
-    notes: "Recognizes qualifying examination passing requirements while enforcing statutory category relaxations for reserved category students."
+      general_cutoff_pct: 50.0
+      exempt_categories: [SC, ST]
+    notes: "The citation provides context for qualifying examinations. The 50% cutoff and SC/ST exemption are demo policy."
