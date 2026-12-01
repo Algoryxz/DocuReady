@@ -223,15 +223,36 @@ test("P4 Priority C1-C2 & D3: preflight before mkdir, reservation-safe rollback,
     const entriesAfterErr = await fs.readdir(wsRoot);
     assert.strictEqual(entriesAfterErr.some((n) => n.startsWith("wf-stage-")), false);
 
-    // C2: Concurrent staging calls for same applicant: Call A claims doc1, Call B commits doc1,
-    // then Call A fails on docBad -> Call A's rollback MUST NOT release B's committed ownership
+    // C2 Order 1: Call A fails & rolls back BEFORE Call B commits -> Call B's claim survives
+    const f1b = path.join(dir1, "caste_cert.pdf");
+    await fs.writeFile(f1b, Buffer.from("%PDF-1.4\n%1b\n"));
+    const doc1b = await ws.registerDocument(f1b);
+    assert.ok(doc1b);
+
     const fBad = path.join(tmpWs, "bad_later.pdf");
     await fs.writeFile(fBad, Buffer.from("%PDF-1.4\n%bad\n"));
     const docBad = await ws.registerDocument(fBad);
     assert.ok(docBad);
-    // Delete fBad from disk so Call A fails during realpath/copy AFTER claiming doc1
+    // Delete fBad from disk so Call A fails during realpath/copy AFTER claiming doc1/doc1b
     await fs.unlink(fBad);
 
+    const callAOrder1 = ws
+      .stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1b.id, docBad.id])
+      .then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+    const stagedB1 = await ws.stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1b.id]);
+    const outA1 = await callAOrder1; // A fails and rolls back BEFORE B commits
+    assert.strictEqual(outA1.ok, false);
+    stagedB1.commit([doc1b.id]);
+    await stagedB1.cleanup();
+    await assert.rejects(
+      ws.stageWorkflowDocuments("app-bbbbbbbbbbbb", [doc1b.id]),
+      /owned by another applicant session/i
+    );
+
+    // C2 Order 2: Call B commits BEFORE Call A fails & rolls back -> Call B's ownership survives
     const callAResult = ws
       .stageWorkflowDocuments("app-aaaaaaaaaaaa", [doc1.id, docBad.id])
       .then(
@@ -351,9 +372,12 @@ test("P4 Priority B2: cancelAudit waits for Python terminal response before stag
       }
     );
 
+    const cancelAckBarrier = new Promise<void>((resolve) => {
+      sidecar!.once("cancel-acknowledged", () => resolve());
+    });
     const cancelPromise = sidecar.cancelAudit(appId);
-    // Wait long enough for cancel_audit RPC to be acknowledged while terminal reply is held
-    await new Promise((r) => setTimeout(r, 200));
+    // Wait on the observable SidecarManager acknowledgment barrier while terminal reply is held
+    await cancelAckBarrier;
     assert.strictEqual(repSettled, false);
     assert.strictEqual(cleanedUp, false);
     await fs.access(repStaged.stagedPaths[0]);

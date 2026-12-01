@@ -19,6 +19,7 @@ import { DocumentNav } from "./components/DocumentNav.tsx";
 import { DocumentReplacementPanel } from "./components/DocumentReplacementPanel.tsx";
 import { EvidenceViewer } from "./components/EvidenceViewer.tsx";
 import { FindingPanel } from "./components/FindingPanel.tsx";
+import { reconcileRefreshSession } from "./workflowHelpers.ts";
 import "./styles.css";
 
 function App(): React.JSX.Element {
@@ -55,7 +56,10 @@ function App(): React.JSX.Element {
   const [replacementStatus, setReplacementStatus] = useState<"idle" | "running" | "succeeded" | "failed">("idle");
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
   const [desktopDocIdByBackendDocId, setDesktopDocIdByBackendDocId] = useState<Record<string, string>>({});
+  const [isRefreshingSession, setIsRefreshingSession] = useState<boolean>(false);
   const sessionGenerationRef = useRef<number>(0);
+  const documentsRef = useRef<DocumentDescriptor[]>(documents);
+  documentsRef.current = documents;
 
   useEffect(() => {
     // Initial health check
@@ -540,48 +544,28 @@ function App(): React.JSX.Element {
 
   const handleRefreshSession = async () => {
     const opGen = sessionGenerationRef.current;
+    setIsRefreshingSession(true);
     try {
       setErrorMessage(null);
-      let session = appSession
-        ? await window.docureadyDesktop.getWorkflowSession(appSession.app_id)
-        : await window.docureadyDesktop.startApplication(schemeId, asOfDate);
-      if (sessionGenerationRef.current !== opGen) return;
-      if (!appSession && documents.length > 0) {
-        const uploadRes = await window.docureadyDesktop.addWorkflowDocuments(
-          session.app_id,
-          documents.map((d) => d.id)
-        );
-        if (sessionGenerationRef.current !== opGen) return;
-        if (uploadRes?.session) {
-          session = uploadRes.session;
-        }
-        const acceptedIds = uploadRes?.acceptedDocumentIds || [];
-        const acceptedSet = new Set(acceptedIds);
-        const acceptedDocs = documents.filter((d) => acceptedSet.has(d.id));
-        setDocuments(acceptedDocs);
-        if (acceptedDocs.length > 0 && session.documents) {
-          const nextMap: Record<string, string> = {};
-          const usedBackendIds = new Set<string>();
-          for (const doc of acceptedDocs) {
-            const backendDoc = session.documents.find(
-              (sd) =>
-                sd.state === "ACTIVE" &&
-                !usedBackendIds.has(sd.doc_id) &&
-                sd.file_name === doc.name
-            );
-            if (backendDoc) {
-              usedBackendIds.add(backendDoc.doc_id);
-              nextMap[backendDoc.doc_id] = doc.id;
-            }
-          }
-          setDesktopDocIdByBackendDocId(nextMap);
+      const reconciled = await reconcileRefreshSession(window.docureadyDesktop, {
+        existingSession: appSession,
+        schemeId,
+        asOfDate,
+        getCurrentDocuments: () => documentsRef.current,
+        isStale: () => sessionGenerationRef.current !== opGen
+      });
+      if (!reconciled || sessionGenerationRef.current !== opGen) return;
+      if (!appSession) {
+        setDocuments(reconciled.acceptedDocs);
+        if (Object.keys(reconciled.desktopDocIdByBackendDocId).length > 0) {
+          setDesktopDocIdByBackendDocId(reconciled.desktopDocIdByBackendDocId);
         }
       }
       setCurrentPacket(null);
-      setAppSession(session);
-      setWorkflowStage(session.stage);
-      setAuditResult(session.audit_result ?? null);
-      setAuditSourceId(session.audit_result ? session.app_id : null);
+      setAppSession(reconciled.session);
+      setWorkflowStage(reconciled.session.stage);
+      setAuditResult(reconciled.session.audit_result ?? null);
+      setAuditSourceId(reconciled.session.audit_result ? reconciled.session.app_id : null);
     } catch (err) {
       if (sessionGenerationRef.current !== opGen) return;
       const msg = err instanceof Error ? err.message : String(err);
@@ -594,6 +578,10 @@ function App(): React.JSX.Element {
         setWorkflowStage("RECOVERABLE_ERROR");
       }
       setErrorMessage(msg);
+    } finally {
+      if (sessionGenerationRef.current === opGen) {
+        setIsRefreshingSession(false);
+      }
     }
   };
 
@@ -826,7 +814,7 @@ function App(): React.JSX.Element {
             className="btn btn-primary btn-block"
             type="button"
             onClick={handleSelectDocuments}
-            disabled={auditStatus === "running"}
+            disabled={auditStatus === "running" || isRefreshingSession}
           >
             + Add Documents
           </button>
@@ -835,7 +823,7 @@ function App(): React.JSX.Element {
             className="btn btn-outline btn-block"
             type="button"
             onClick={handleValidateSlots}
-            disabled={auditStatus === "running" || !appSession || documents.length === 0}
+            disabled={auditStatus === "running" || isRefreshingSession || !appSession || documents.length === 0}
           >
             Validate Slots
           </button>
@@ -844,7 +832,7 @@ function App(): React.JSX.Element {
             className="btn btn-outline btn-block"
             type="button"
             onClick={handleRefreshSession}
-            disabled={auditStatus === "running"}
+            disabled={auditStatus === "running" || isRefreshingSession}
           >
             Refresh Session
           </button>

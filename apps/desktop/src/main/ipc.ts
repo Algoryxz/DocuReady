@@ -16,7 +16,11 @@ import {
   type WorkflowUploadResponse
 } from "../shared/types.ts";
 import { validateIpcSender } from "./security.ts";
-import { SidecarManager, UnconfirmedWorkflowUploadError } from "./sidecar.ts";
+import {
+  ReplacementOutcomeError,
+  SidecarManager,
+  UnconfirmedWorkflowUploadError
+} from "./sidecar.ts";
 import { WorkspaceManager } from "./workspace.ts";
 
 export class IpcHandlerRegistry {
@@ -282,6 +286,7 @@ export class IpcHandlerRegistry {
       }
 
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
+      let keepReservation = false;
       try {
         // Linearize generation bump at actual mutation dispatch (after async staging completes)
         const replaceGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
@@ -305,8 +310,22 @@ export class IpcHandlerRegistry {
           }
         }
         return session;
+      } catch (err) {
+        if (err instanceof ReplacementOutcomeError) {
+          if (
+            err.outcome === "COMMITTED_REAUDIT_FAILED" ||
+            err.outcome === "COMMITTED_REAUDIT_CANCELLED"
+          ) {
+            // Backend committed the new active version before re-audit failed/cancelled
+            staged.commit([documentId.trim()]);
+          } else if (err.outcome === "OUTCOME_UNKNOWN") {
+            // Worker failed/timed out after dispatch; keep safe reservation until reconciled
+            keepReservation = true;
+          }
+        }
+        throw err;
       } finally {
-        await staged.cleanup();
+        await staged.cleanup({ keepReservation });
       }
     });
 

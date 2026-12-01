@@ -160,10 +160,10 @@ sources:
     issuing_body: "Ministry of Social Justice and Empowerment, Government of India"
     url: "https://socialjustice.gov.in/schemes/31"
     retrieved_on: "2026-11-15"
-    status: "verified"
+    status: "unverified"
     reviewed_by: "Deeptiman (Product Owner & Architecture Lead)"
     clause: "Section 4.2 (Eligibility & Academic Relaxation for Reserved Categories)"
-    supports_rule: true
+    supports_rule: false
     original_rule_id: "RULE-MRK-01"
     notes: "The citation provides context for qualifying examinations. The 50% cutoff and SC/ST exemption are demo policy."
 
@@ -352,13 +352,13 @@ rules:
 
   - id: "RULE-MRK-01"
     name: "Academic Cutoff Compliance & Category Relaxations"
-    status: "verified"
+    status: "unverified"
     issuing_body: "Ministry of Social Justice and Empowerment, Government of India"
     source_title: "Centrally Sponsored Scheme of Post-Matric Scholarships to the Students Belonging to Scheduled Castes for Studies in India (2020-21 to 2025-26)"
     official_url: "https://socialjustice.gov.in/schemes/31"
     retrieval_date: "2026-11-15"
     clause: "Section 4.2 (Eligibility & Academic Relaxation for Reserved Categories)"
-    supports_rule: true
+    supports_rule: false
     scheme_dependent_params:
       general_cutoff_pct: 50.0
       exempt_categories: [SC, ST]

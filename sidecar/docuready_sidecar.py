@@ -538,19 +538,85 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
     if method == "workflow_replace_document":
         raw_path = params.get("file_path")
         resolved_path = str(_workspace_file_path(raw_path))
-        state = _get_workflow_manager().replace_document(
-            app_id=params.get("app_id", ""),
-            new_file_path=resolved_path,
-            target_doc_id=params.get("target_doc_id"),
-            slot_id=params.get("slot_id"),
-            reaudit=bool(params.get("reaudit", True)),
-            cancel_check=cancel_check,
-        )
+        app_id = params.get("app_id", "")
+        reaudit = bool(params.get("reaudit", True))
+        mgr = _get_workflow_manager()
+        prev_history_len = 0
+        try:
+            prev_history_len = len(mgr.get_session(app_id).replacement_history)
+        except Exception:
+            prev_history_len = 0
+        try:
+            state = mgr.replace_document(
+                app_id=app_id,
+                new_file_path=resolved_path,
+                target_doc_id=params.get("target_doc_id"),
+                slot_id=params.get("slot_id"),
+                reaudit=reaudit,
+                cancel_check=cancel_check,
+            )
+        except AuditCancelledError as exc:
+            committed = False
+            session_dump = None
+            try:
+                cur_state = mgr.get_session(app_id)
+                if len(cur_state.replacement_history) > prev_history_len:
+                    committed = True
+                    session_dump = cur_state.model_dump(mode="json")
+            except Exception:
+                pass
+            return {
+                "protocol": PROTOCOL_VERSION,
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "code": "AUDIT_CANCELLED",
+                    "message": str(exc),
+                    "details": {
+                        "replacement_outcome": (
+                            "COMMITTED_REAUDIT_CANCELLED" if committed else "REJECTED_BEFORE_COMMIT"
+                        ),
+                        "committed": committed,
+                        **({"session": session_dump} if session_dump is not None else {}),
+                    },
+                },
+            }
+        except Exception as exc:
+            committed = False
+            session_dump = None
+            try:
+                cur_state = mgr.get_session(app_id)
+                if len(cur_state.replacement_history) > prev_history_len:
+                    committed = True
+                    session_dump = cur_state.model_dump(mode="json")
+            except Exception:
+                pass
+            if committed:
+                return {
+                    "protocol": PROTOCOL_VERSION,
+                    "id": request_id,
+                    "ok": False,
+                    "error": {
+                        "code": "REAUDIT_FAILED",
+                        "message": str(exc),
+                        "details": {
+                            "replacement_outcome": "COMMITTED_REAUDIT_FAILED",
+                            "committed": True,
+                            "session": session_dump,
+                        },
+                    },
+                }
+            raise
         return {
             "protocol": PROTOCOL_VERSION,
             "id": request_id,
             "ok": True,
-            "result": {"session": state.model_dump(mode="json")},
+            "result": {
+                "session": state.model_dump(mode="json"),
+                "replacement_outcome": (
+                    "COMMITTED_REAUDITED" if reaudit else "COMMITTED_NO_REAUDIT"
+                ),
+            },
         }
 
     if method == "workflow_get_session":

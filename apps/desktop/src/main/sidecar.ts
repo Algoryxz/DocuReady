@@ -62,10 +62,37 @@ export interface SidecarResponse {
   error?: {
     code: string;
     message: string;
+    details?: Record<string, unknown>;
   };
 }
 
 export class UnconfirmedWorkflowUploadError extends Error {}
+
+export type ReplacementOutcome =
+  | "REJECTED_BEFORE_COMMIT"
+  | "COMMITTED_REAUDITED"
+  | "COMMITTED_NO_REAUDIT"
+  | "COMMITTED_REAUDIT_FAILED"
+  | "COMMITTED_REAUDIT_CANCELLED"
+  | "OUTCOME_UNKNOWN";
+
+export class ReplacementOutcomeError extends Error {
+  public readonly outcome: ReplacementOutcome;
+  public readonly session?: unknown;
+  public readonly code?: string;
+
+  constructor(
+    message: string,
+    outcome: ReplacementOutcome,
+    options?: { session?: unknown; code?: string; cause?: unknown }
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "ReplacementOutcomeError";
+    this.outcome = outcome;
+    this.session = options?.session;
+    this.code = options?.code;
+  }
+}
 
 export class SidecarManager extends EventEmitter {
   private child: ChildProcess | null = null;
@@ -75,7 +102,7 @@ export class SidecarManager extends EventEmitter {
       resolve: (value: SidecarResponse) => void;
       reject: (reason: Error) => void;
       timeoutTimer: NodeJS.Timeout;
-      markSettled: () => void;
+      markSettled: (reason: "replied" | "exited") => void;
     }
   > = new Map();
   private pendingAuditsByReqId: Map<
@@ -83,8 +110,8 @@ export class SidecarManager extends EventEmitter {
     {
       targetId: string;
       jobId: string;
-      settled: Promise<void>;
-      markSettled: () => void;
+      settled: Promise<"replied" | "exited">;
+      markSettled: (reason: "replied" | "exited") => void;
       cancelling?: boolean;
       timedOutError?: Error;
     }
@@ -314,12 +341,12 @@ export class SidecarManager extends EventEmitter {
     for (const [id, req] of Array.from(this.pendingRequests.entries())) {
       clearTimeout(req.timeoutTimer);
       this.pendingRequests.delete(id);
-      this.clearActiveAuditByReqId(id);
+      this.clearActiveAuditByReqId(id, "exited");
       req.reject(err);
-      req.markSettled();
+      req.markSettled("exited");
     }
     for (const entry of Array.from(this.pendingAuditsByReqId.values())) {
-      entry.markSettled();
+      entry.markSettled("exited");
     }
     this.pendingAuditsByReqId.clear();
     this.activeAuditReqIdsByTarget.clear();
@@ -354,13 +381,13 @@ export class SidecarManager extends EventEmitter {
         const pending = this.pendingRequests.get(reqId)!;
         clearTimeout(pending.timeoutTimer);
         this.pendingRequests.delete(reqId);
-        this.clearActiveAuditByReqId(reqId);
+        this.clearActiveAuditByReqId(reqId, "replied");
         pending.resolve(data as SidecarResponse);
-        pending.markSettled();
+        pending.markSettled("replied");
         return;
       }
       if (reqId && this.pendingAuditsByReqId.has(reqId)) {
-        this.clearActiveAuditByReqId(reqId);
+        this.clearActiveAuditByReqId(reqId, "replied");
         return;
       }
     } catch {
@@ -372,7 +399,7 @@ export class SidecarManager extends EventEmitter {
     return Boolean(this.child && !this.child.killed);
   }
 
-  private clearActiveAuditByReqId(reqId: string): void {
+  private clearActiveAuditByReqId(reqId: string, reason: "replied" | "exited" = "exited"): void {
     const entry = this.pendingAuditsByReqId.get(reqId);
     if (!entry) {
       return;
@@ -387,7 +414,7 @@ export class SidecarManager extends EventEmitter {
         this.activeAuditReqIdsByTarget.delete(entry.targetId);
       }
     }
-    entry.markSettled();
+    entry.markSettled(reason);
   }
 
   private rejectPendingRequest(reqId: string, error: Error): boolean {
@@ -397,9 +424,9 @@ export class SidecarManager extends EventEmitter {
     }
     clearTimeout(pending.timeoutTimer);
     this.pendingRequests.delete(reqId);
-    this.clearActiveAuditByReqId(reqId);
+    this.clearActiveAuditByReqId(reqId, "exited");
     pending.reject(error);
-    pending.markSettled();
+    pending.markSettled("exited");
     return true;
   }
 
@@ -426,8 +453,8 @@ export class SidecarManager extends EventEmitter {
     };
 
     return new Promise((resolve, reject) => {
-      let markSettled!: () => void;
-      const settled = new Promise<void>((r) => {
+      let markSettled!: (reason: "replied" | "exited") => void;
+      const settled = new Promise<"replied" | "exited">((r) => {
         markSettled = r;
       });
 
@@ -445,7 +472,7 @@ export class SidecarManager extends EventEmitter {
         }
         this.pendingRequests.delete(id);
         reject(timeoutErr);
-        markSettled();
+        markSettled("exited");
       }, timeoutMs);
 
       this.pendingRequests.set(id, { resolve, reject, timeoutTimer, markSettled });
@@ -468,9 +495,9 @@ export class SidecarManager extends EventEmitter {
       } catch (err) {
         clearTimeout(timeoutTimer);
         this.pendingRequests.delete(id);
-        this.clearActiveAuditByReqId(id);
+        this.clearActiveAuditByReqId(id, "exited");
         reject(err instanceof Error ? err : new Error(String(err)));
-        markSettled();
+        markSettled("exited");
       }
     });
   }
@@ -653,14 +680,85 @@ export class SidecarManager extends EventEmitter {
     if (options.slotId !== undefined) {
       payload.slot_id = options.slotId;
     }
-    const response = await this.sendRequest(
-      "workflow_replace_document",
-      payload,
-      120000,
-      reaudit ? { cancelTargetId: appId } : undefined
-    );
+
+    let dispatched = false;
+    let response: SidecarResponse;
+    try {
+      response = await this.sendRequest(
+        "workflow_replace_document",
+        payload,
+        120000,
+        {
+          ...(reaudit ? { cancelTargetId: appId } : {}),
+          onDispatched: () => {
+            dispatched = true;
+          }
+        }
+      );
+    } catch (err) {
+      if (dispatched) {
+        throw new ReplacementOutcomeError(
+          err instanceof Error ? err.message : String(err),
+          "OUTCOME_UNKNOWN",
+          { cause: err }
+        );
+      }
+      throw err;
+    }
+
     if (!response.ok || !response.result?.session) {
-      throw new Error(response.error?.message || "Failed to replace workflow document.");
+      const code = response.error?.code;
+      const msg = response.error?.message || "Failed to replace workflow document.";
+      const details = response.error?.details as
+        | { replacement_outcome?: string; committed?: boolean; session?: unknown }
+        | undefined;
+      if (
+        details?.committed === true ||
+        details?.replacement_outcome === "COMMITTED_REAUDIT_FAILED" ||
+        details?.replacement_outcome === "COMMITTED_REAUDIT_CANCELLED"
+      ) {
+        const outcome: ReplacementOutcome =
+          details.replacement_outcome === "COMMITTED_REAUDIT_CANCELLED" || code === "AUDIT_CANCELLED"
+            ? "COMMITTED_REAUDIT_CANCELLED"
+            : "COMMITTED_REAUDIT_FAILED";
+        let validatedSession: unknown;
+        if (details.session != null) {
+          try {
+            validatedSession = this.validateWorkflowSession(details.session);
+          } catch {
+            validatedSession = undefined;
+          }
+        }
+        throw new ReplacementOutcomeError(msg, outcome, {
+          session: validatedSession,
+          code
+        });
+      }
+
+      if (
+        details?.committed === false ||
+        details?.replacement_outcome === "REJECTED_BEFORE_COMMIT" ||
+        (code != null &&
+          [
+            "SESSION_EXPIRED",
+            "WORKSPACE_VIOLATION",
+            "INVALID_REQUEST",
+            "UNSUPPORTED_METHOD",
+            "INVALID_PROTOCOL_VERSION",
+            "VALIDATION_ERROR",
+            "VALUE_ERROR",
+            "KEY_ERROR",
+            "AUDIT_CANCELLED"
+          ].includes(code))
+      ) {
+        throw new ReplacementOutcomeError(msg, "REJECTED_BEFORE_COMMIT", { code });
+      }
+
+      throw new ReplacementOutcomeError(
+        msg,
+        dispatched ? "OUTCOME_UNKNOWN" : "REJECTED_BEFORE_COMMIT",
+        { code }
+      );
     }
     return this.validateWorkflowSession(response.result.session);
   }
@@ -814,6 +912,30 @@ export class SidecarManager extends EventEmitter {
     }
 
     const recoveringChild = this.child;
+    if (!recoveringChild || recoveringChild.killed) {
+      if (activeInfo) {
+        await Promise.race([activeInfo.settled, new Promise((r) => setTimeout(r, 1000))]);
+        return {
+          jobId: activeJobId,
+          packetId: targetId,
+          status: "failed",
+          error: {
+            code: "SIDECAR_EXITED",
+            message: "Sidecar process exited before confirming audit cancellation."
+          }
+        };
+      }
+      return {
+        jobId: activeJobId,
+        packetId: targetId,
+        status: "failed",
+        error: {
+          code: "NO_ACTIVE_AUDIT",
+          message: "No matching active or queued audit found."
+        }
+      };
+    }
+
     if (activeInfo) {
       activeInfo.cancelling = true;
     }
@@ -822,21 +944,20 @@ export class SidecarManager extends EventEmitter {
     // and without prematurely rejecting the pending request before Python finishes touching staged files.
     let cooperativeOk = false;
     let noMatchingOperation = false;
-    if (recoveringChild && !recoveringChild.killed) {
-      try {
-        const res = await this.sendRequest(
-          "cancel_audit",
-          { target_id: targetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
-          5000
-        );
-        if (res.ok && res.result?.cancelled) {
-          cooperativeOk = true;
-        } else if (!res.ok && res.error?.code === "NO_ACTIVE_AUDIT") {
-          noMatchingOperation = true;
-        }
-      } catch {
-        cooperativeOk = false;
+    try {
+      const res = await this.sendRequest(
+        "cancel_audit",
+        { target_id: targetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
+        5000
+      );
+      if (res.ok && res.result?.cancelled) {
+        cooperativeOk = true;
+        this.emit("cancel-acknowledged", { targetId, requestId: activeReqId });
+      } else if (!res.ok && res.error?.code === "NO_ACTIVE_AUDIT") {
+        noMatchingOperation = true;
       }
+    } catch {
+      cooperativeOk = false;
     }
 
     if (noMatchingOperation) {
@@ -856,15 +977,26 @@ export class SidecarManager extends EventEmitter {
     }
 
     if (cooperativeOk && activeInfo) {
-      const settledInTime = await Promise.race([
-        activeInfo.settled.then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 10000))
+      const settleOutcome = await Promise.race([
+        activeInfo.settled,
+        new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 10000))
       ]);
-      if (settledInTime) {
+      if (settleOutcome === "replied") {
         return {
           jobId: activeJobId,
           packetId: targetId,
           status: "cancelled"
+        };
+      }
+      if (settleOutcome === "exited") {
+        return {
+          jobId: activeJobId,
+          packetId: targetId,
+          status: "failed",
+          error: {
+            code: "SIDECAR_EXITED",
+            message: "Sidecar process exited before confirming audit cancellation."
+          }
         };
       }
       cooperativeOk = false;
