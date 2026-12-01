@@ -44,9 +44,8 @@ export interface StoredDocument {
   fileType: SupportedFileType;
   originalPath: string;
   ownerAppId?: string | null;
-  ownerClaimToken?: string | null;
   pendingClaimAppId?: string | null;
-  pendingClaimToken?: string | null;
+  pendingClaimTokens?: Set<string>;
 }
 
 export interface StoredPacket {
@@ -191,7 +190,6 @@ export class WorkspaceManager {
 
     // Preflight all document IDs and ownership BEFORE creating any staging directory
     const claimToken = crypto.randomUUID();
-    const reservedDocIds = new Set<string>();
     for (const docId of documentIds) {
       const doc = this.documents.get(docId);
       if (!doc) {
@@ -205,48 +203,36 @@ export class WorkspaceManager {
       }
     }
 
+    const reservedDocs = new Set<StoredDocument>();
     for (const docId of documentIds) {
       const doc = this.documents.get(docId)!;
-      if (doc.ownerAppId == null && doc.pendingClaimAppId == null) {
+      if (doc.ownerAppId == null) {
         doc.pendingClaimAppId = cleanAppId;
-        doc.pendingClaimToken = claimToken;
-        reservedDocIds.add(docId);
+        (doc.pendingClaimTokens ??= new Set()).add(claimToken);
+        reservedDocs.add(doc);
       }
     }
 
     const release = (): void => {
-      for (const docId of reservedDocIds) {
-        const doc = this.documents.get(docId);
-        if (doc && doc.pendingClaimToken === claimToken) {
+      for (const doc of reservedDocs) {
+        const claims = doc.pendingClaimTokens;
+        if (claims?.delete(claimToken) && claims.size === 0) {
           doc.pendingClaimAppId = null;
-          doc.pendingClaimToken = null;
+          doc.pendingClaimTokens = undefined;
         }
       }
+      reservedDocs.clear();
     };
 
     const commit = (acceptedDocumentIds?: string[]): void => {
       const acceptedSet = acceptedDocumentIds ? new Set(acceptedDocumentIds) : null;
       for (const docId of stagedDocIds) {
         const doc = this.documents.get(docId);
-        if (!doc) {
-          continue;
-        }
-        const ownedOrReservedByMe =
-          doc.pendingClaimToken === claimToken ||
-          (doc.ownerAppId == null && doc.pendingClaimAppId === cleanAppId);
-        if (!ownedOrReservedByMe) {
-          continue;
-        }
-        if (!acceptedSet || acceptedSet.has(docId)) {
+        if (doc?.pendingClaimTokens?.has(claimToken) && (!acceptedSet || acceptedSet.has(docId))) {
           doc.ownerAppId = cleanAppId;
-          doc.ownerClaimToken = claimToken;
-          doc.pendingClaimAppId = null;
-          doc.pendingClaimToken = null;
-        } else if (doc.pendingClaimToken === claimToken) {
-          doc.pendingClaimAppId = null;
-          doc.pendingClaimToken = null;
         }
       }
+      release();
     };
 
     let realStagingDir = "";

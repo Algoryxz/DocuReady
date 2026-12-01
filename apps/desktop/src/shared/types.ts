@@ -584,6 +584,7 @@ export interface WorkflowUploadResponse {
   session: ApplicantSessionState;
   upload: UploadResult;
   acceptedDocumentIds?: string[];
+  desktopDocIdByBackendDocId?: Record<string, string>;
 }
 
 export interface DocuReadyBridge {

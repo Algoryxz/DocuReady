@@ -234,23 +234,10 @@ function App(): React.JSX.Element {
               }
               return next;
             });
-            setDesktopDocIdByBackendDocId((prevMap) => {
-              const nextMap = { ...prevMap };
-              const activeSessionDocs = (wfRes.session.documents || []).filter(
-                (sd) => sd.state === "ACTIVE" && !(sd.doc_id in nextMap)
-              );
-              for (const addedDoc of committedAdditions) {
-                const match = activeSessionDocs.find(
-                  (sd) => sd.file_name === addedDoc.name || sd.stored_name.includes(addedDoc.id)
-                );
-                if (match) {
-                  nextMap[match.doc_id] = addedDoc.id;
-                  const idx = activeSessionDocs.indexOf(match);
-                  if (idx >= 0) activeSessionDocs.splice(idx, 1);
-                }
-              }
-              return nextMap;
-            });
+            setDesktopDocIdByBackendDocId((prevMap) => ({
+              ...prevMap,
+              ...wfRes.desktopDocIdByBackendDocId
+            }));
           }
           if (wfRes.upload.rejected.length > 0) {
             setErrorMessage(
@@ -468,7 +455,7 @@ function App(): React.JSX.Element {
       const replacedDesktopId = desktopDocIdByBackendDocId[targetDoc.doc_id];
       setDocuments((prev) => {
         const filtered = prev.filter(
-          (d) => (replacedDesktopId ? d.id !== replacedDesktopId : true) && d.id !== replacementCandidate.id
+          (d) => d.id !== replacedDesktopId && d.id !== replacementCandidate.id
         );
         return [...filtered, replacementCandidate];
       });
@@ -520,7 +507,7 @@ function App(): React.JSX.Element {
             const replacedDesktopId = desktopDocIdByBackendDocId[targetDoc.doc_id];
             setDocuments((prev) => {
               const filtered = prev.filter(
-                (d) => (replacedDesktopId ? d.id !== replacedDesktopId : true) && d.id !== replacementCandidate.id
+                (d) => d.id !== replacedDesktopId && d.id !== replacementCandidate.id
               );
               return [...filtered, replacementCandidate];
             });

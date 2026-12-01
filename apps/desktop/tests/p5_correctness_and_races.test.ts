@@ -268,3 +268,67 @@ test("P5 §4: WorkspaceManager releases rejected/uncommitted reservations so ano
     await fs.rm(tmpWs, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+test("Overlapping staging calls keep independent reservations for the same applicant", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-overlapping-stage-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+  const file = path.join(tmpWs, "shared.pdf");
+  await fs.writeFile(file, "%PDF-1.4\n");
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  const doc = await ws.registerDocument(file);
+  assert.ok(doc);
+
+  const appA = "app-aaaaaaaaaaaa";
+  const appB = "app-bbbbbbbbbbbb";
+  const first = await ws.stageWorkflowDocuments(appA, [doc.id]);
+  const second = await ws.stageWorkflowDocuments(appA, [doc.id]);
+  await first.cleanup();
+
+  await assert.rejects(ws.stageWorkflowDocuments(appB, [doc.id]), /owned by another applicant/);
+  second.commit([doc.id]);
+  await second.cleanup();
+  await assert.rejects(ws.stageWorkflowDocuments(appB, [doc.id]), /owned by another applicant/);
+});
+
+test("Workflow upload maps backend IDs to desktop IDs for same-name files staged in reverse order", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-upload-identity-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  const firstPath = path.join(tmpWs, "income form.pdf");
+  const secondPath = path.join(tmpWs, "income_form.pdf");
+  await fs.writeFile(firstPath, "%PDF-1.4\n%first\n");
+  await fs.writeFile(secondPath, "%PDF-1.4\n%second\n");
+  const first = await ws.registerDocument(firstPath);
+  const second = await ws.registerDocument(secondPath);
+  assert.ok(first && second);
+  assert.equal(first.name, second.name);
+
+  const sidecar = {
+    on: () => {},
+    addWorkflowDocuments: async (appId: string, paths: string[]) => {
+      const accepted = paths.map((file) => path.basename(file));
+      return {
+        session: {
+          app_id: appId,
+          documents: accepted.map((name, index) => ({
+            doc_id: `backend-${index}`,
+            file_name: name,
+            stored_name: name,
+            state: "ACTIVE"
+          }))
+        },
+        upload: { accepted, rejected: [] }
+      };
+    }
+  } as unknown as SidecarManager;
+  new IpcHandlerRegistry(ws, sidecar, false).registerAll();
+  const response = await ipcHandlers.get("workflow:add-documents")!(trustedEvent, {
+    appId: "app-aaaaaaaaaaaa",
+    documentIds: [second.id, first.id]
+  }) as { desktopDocIdByBackendDocId: Record<string, string> };
+
+  assert.deepEqual(response.desktopDocIdByBackendDocId, {
+    "backend-0": second.id,
+    "backend-1": first.id
+  });
+});

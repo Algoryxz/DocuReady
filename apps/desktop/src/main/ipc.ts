@@ -12,7 +12,8 @@ import {
   type ExportReportOptions,
   type ExportReportResult,
   type PacketDescriptor,
-  type RedactedAuditResult
+  type RedactedAuditResult,
+  type WorkflowUploadResponse
 } from "../shared/types.ts";
 import { validateIpcSender } from "./security.ts";
 import { SidecarManager } from "./sidecar.ts";
@@ -115,18 +116,30 @@ export class IpcHandlerRegistry {
       try {
         // Linearize generation bump at actual mutation dispatch (after async staging completes)
         this.bumpWorkflowAuditGeneration(cleanAppId);
-        const res = (await this.sidecarManager.addWorkflowDocuments(cleanAppId, staged.stagedPaths)) as {
-          session?: unknown;
-          upload?: { accepted?: string[]; rejected?: Array<{ file_name: string; reason: string }> };
-        };
+        const res = (await this.sidecarManager.addWorkflowDocuments(cleanAppId, staged.stagedPaths)) as Pick<
+          WorkflowUploadResponse, "session" | "upload"
+        >;
         const acceptedSet = new Set(res?.upload?.accepted ?? []);
-        const acceptedDocumentIds = staged.stagedDocIds.filter((_, idx) =>
-          acceptedSet.has(staged.stagedFilenames[idx])
-        );
+        const acceptedByStagedName = new Map<string, string>();
+        staged.stagedFilenames.forEach((filename, index) => {
+          if (acceptedSet.has(filename)) {
+            acceptedByStagedName.set(filename, staged.stagedDocIds[index]);
+          }
+        });
+        const acceptedDocumentIds = [...acceptedByStagedName.values()];
         staged.commit(acceptedDocumentIds);
+
+        // The backend stores accepted uploads under their exact staged filenames.
+        const desktopDocIdByBackendDocId = Object.fromEntries(
+          (res.session?.documents ?? []).flatMap((doc) => {
+            const desktopId = acceptedByStagedName.get(doc.stored_name);
+            return doc.state === "ACTIVE" && desktopId ? [[doc.doc_id, desktopId]] : [];
+          })
+        );
         return {
           ...res,
-          acceptedDocumentIds
+          acceptedDocumentIds,
+          desktopDocIdByBackendDocId
         };
       } finally {
         await staged.cleanup();
