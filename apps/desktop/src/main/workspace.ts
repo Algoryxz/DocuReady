@@ -43,6 +43,7 @@ export interface StoredDocument {
   mimeType: SupportedMimeType;
   fileType: SupportedFileType;
   originalPath: string;
+  ownerAppId?: string | null;
 }
 
 export interface StoredPacket {
@@ -186,13 +187,27 @@ export class WorkspaceManager {
 
     const stagedPaths: string[] = [];
     const seenNames = new Set<string>();
+    const previousOwners = new Map<string, string | null | undefined>();
+
+    for (const docId of documentIds) {
+      const doc = this.documents.get(docId);
+      if (!doc) {
+        throw new Error(`Document ID '${docId}' was not found in the current session.`);
+      }
+      if (doc.ownerAppId != null && doc.ownerAppId !== cleanAppId) {
+        throw new Error(`Document ID '${docId}' is owned by another applicant session.`);
+      }
+      previousOwners.set(docId, doc.ownerAppId);
+    }
+
+    for (const docId of documentIds) {
+      const doc = this.documents.get(docId)!;
+      doc.ownerAppId = cleanAppId;
+    }
 
     try {
       for (const docId of documentIds) {
-        const doc = this.documents.get(docId);
-        if (!doc) {
-          throw new Error(`Document ID '${docId}' was not found in the current session.`);
-        }
+        const doc = this.documents.get(docId)!;
 
         const resolvedSource = await fs.realpath(doc.originalPath);
         const sizeCheck = await validateFileSize(resolvedSource);
@@ -221,6 +236,12 @@ export class WorkspaceManager {
         stagedPaths.push(destPath);
       }
     } catch (err) {
+      for (const [docId, prevOwner] of previousOwners.entries()) {
+        const doc = this.documents.get(docId);
+        if (doc) {
+          doc.ownerAppId = prevOwner;
+        }
+      }
       await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     }

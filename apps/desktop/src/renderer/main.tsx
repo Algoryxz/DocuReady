@@ -208,16 +208,6 @@ function App(): React.JSX.Element {
           setSelectedEvidenceId(null);
         }
 
-        setDocuments((prev) => {
-          const existingIds = new Set(prev.map((d) => d.id));
-          const additions = selected.filter((d) => !existingIds.has(d.id));
-          const next = [...prev, ...additions];
-          if (!activeDocumentId && next.length > 0) {
-            setActiveDocumentId(next[0].id);
-          }
-          return next;
-        });
-
         if (appSession) {
           const wfRes = await window.docureadyDesktop.addWorkflowDocuments(
             appSession.app_id,
@@ -225,11 +215,34 @@ function App(): React.JSX.Element {
           );
           setAppSession(wfRes.session);
           setWorkflowStage(wfRes.session.stage);
+          const acceptedNames = new Set(wfRes.upload.accepted);
+          const committedAdditions = selected.filter((d) => acceptedNames.has(d.name));
+          if (committedAdditions.length > 0) {
+            setDocuments((prev) => {
+              const existingIds = new Set(prev.map((d) => d.id));
+              const additions = committedAdditions.filter((d) => !existingIds.has(d.id));
+              const next = [...prev, ...additions];
+              if (!activeDocumentId && next.length > 0) {
+                setActiveDocumentId(next[0].id);
+              }
+              return next;
+            });
+          }
           if (wfRes.upload.rejected.length > 0) {
             setErrorMessage(
               wfRes.upload.rejected.map((r) => `${r.file_name}: ${r.reason}`).join("; ")
             );
           }
+        } else {
+          setDocuments((prev) => {
+            const existingIds = new Set(prev.map((d) => d.id));
+            const additions = selected.filter((d) => !existingIds.has(d.id));
+            const next = [...prev, ...additions];
+            if (!activeDocumentId && next.length > 0) {
+              setActiveDocumentId(next[0].id);
+            }
+            return next;
+          });
         }
       }
     } catch (err) {
@@ -407,6 +420,7 @@ function App(): React.JSX.Element {
       setWorkflowStage("EXECUTING_SCHEME");
     }
 
+    const prevHistoryCount = (appSession.replacement_history || []).length;
     try {
       const updated = await window.docureadyDesktop.replaceWorkflowDocument({
         appId: appSession.app_id,
@@ -444,8 +458,8 @@ function App(): React.JSX.Element {
       setAuditSourceId(null);
       setAuditStatus("failed");
       setReplacementStatus("failed");
-      setReplacementMessage(msg);
       if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
+        setReplacementMessage(msg);
         setAppSession(null);
         setWorkflowStage("NO_APPLICATION");
       } else {
@@ -456,8 +470,21 @@ function App(): React.JSX.Element {
           setWorkflowStage(refreshed.stage);
           setAuditResult(refreshed.audit_result ?? null);
           setAuditSourceId(refreshed.audit_result ? refreshed.app_id : null);
+          if ((refreshed.replacement_history || []).length > prevHistoryCount) {
+            setDocuments((prev) => {
+              const filtered = prev.filter((d) => d.name !== targetDoc.file_name && d.id !== replacementCandidate.id);
+              return [...filtered, replacementCandidate];
+            });
+            setActiveDocumentId(replacementCandidate.id);
+            setReplacementCandidate(null);
+            setReplacementMessage(
+              `Document '${targetDoc.file_name}' was replaced and committed, but re-audit did not complete: ${msg}`
+            );
+          } else {
+            setReplacementMessage(`Replacement rejected before commit: ${msg}`);
+          }
         } catch {
-          // Keep current session history visible if refresh fails
+          setReplacementMessage(msg);
         }
       }
       setErrorMessage(msg);

@@ -458,22 +458,31 @@ test("A1 + A6: Cancelling applicant A leaves applicant B pending request and ses
 
   try {
     const files = (await fs.readdir(synthPacketDir)).filter((f) => f.endsWith(".pdf")).sort();
-    const docIds: string[] = [];
+    const docIdsA: string[] = [];
     for (const f of files) {
       const doc = await workspaceManager.registerDocument(path.join(synthPacketDir, f));
-      if (doc) docIds.push(doc.id);
+      if (doc) docIdsA.push(doc.id);
+    }
+    const pktBDir = path.join(tmpWs, "pkt_b_src");
+    await fs.mkdir(pktBDir, { recursive: true });
+    const docIdsB: string[] = [];
+    for (const f of files) {
+      const destB = path.join(pktBDir, f);
+      await fs.copyFile(path.join(synthPacketDir, f), destB);
+      const doc = await workspaceManager.registerDocument(destB);
+      if (doc) docIdsB.push(doc.id);
     }
 
     const sessA = (await sidecarManager.startApplication("generic.demo", "2026-11-16")) as { app_id: string };
     const sessB = (await sidecarManager.startApplication("generic.demo", "2026-11-16")) as { app_id: string };
 
-    const stagedA = await workspaceManager.stageWorkflowDocuments(sessA.app_id, docIds);
+    const stagedA = await workspaceManager.stageWorkflowDocuments(sessA.app_id, docIdsA);
     try {
       await sidecarManager.addWorkflowDocuments(sessA.app_id, stagedA.stagedPaths);
     } finally {
       await stagedA.cleanup();
     }
-    const stagedB = await workspaceManager.stageWorkflowDocuments(sessB.app_id, docIds);
+    const stagedB = await workspaceManager.stageWorkflowDocuments(sessB.app_id, docIdsB);
     try {
       await sidecarManager.addWorkflowDocuments(sessB.app_id, stagedB.stagedPaths);
     } finally {
