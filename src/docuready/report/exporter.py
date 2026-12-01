@@ -20,8 +20,8 @@ from docuready.report.redact import (
     redact_noncanonical_filenames,
 )
 
-def _sanitize_message(text: str) -> str:
-    return redact_noncanonical_filenames(redact_text_pii(text))
+def _sanitize_message(text: str, extra_names: tuple[str, ...] | list[str] = ()) -> str:
+    return redact_text_pii(redact_noncanonical_filenames(text, extra_names))
 
 
 def export_audit_report_json(
@@ -89,10 +89,23 @@ def generate_readiness_summary_markdown(
     md.append("---")
     md.append("## Detailed Evidence-Linked Findings\n")
 
+    extra_names: List[str] = []
+    if redact:
+        for f in result.findings:
+            for ev in getattr(f, "evidence", []) or []:
+                if getattr(ev, "file_name", None):
+                    extra_names.append(str(ev.file_name))
+        for slot in getattr(result, "slot_statuses", []) or []:
+            if getattr(slot, "assigned_document", None):
+                extra_names.append(str(slot.assigned_document))
+            for d in getattr(slot, "duplicate_documents", []) or []:
+                if d:
+                    extra_names.append(str(d))
+
     for idx, f in enumerate(result.findings, 1):
         status_badge = f"[{f.resolved_status.value}]"
         penalty_str = f"(-{f.penalty} pts)" if f.penalty > 0 else "(0 pts)"
-        msg = _sanitize_message(f.message) if redact else f.message
+        msg = _sanitize_message(f.message, extra_names) if redact else f.message
 
         md.append(f"### {idx}. {status_badge} {f.rule_name} {penalty_str}")
         md.append(f"- **Rule ID:** `{f.rule_id}`")
@@ -112,7 +125,7 @@ def generate_readiness_summary_markdown(
                 field_info = f" [Field: `{ev.extracted_field}`]" if ev.extracted_field else ""
                 md.append(f"  - `{ev.document_type}`: {snippet_txt} [{loc}]{field_info}")
 
-        remediation_txt = _sanitize_message(f.remediation) if redact else f.remediation
+        remediation_txt = _sanitize_message(f.remediation, extra_names) if redact else f.remediation
         md.append(f"- **Actionable Remediation Guidance:**  \n  👉 **{remediation_txt}**\n")
 
     md.append("---")

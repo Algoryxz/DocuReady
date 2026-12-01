@@ -990,15 +990,18 @@ def _is_pid_alive(pid: int) -> Optional[bool]:
 
 def _remove_owned_workspace_dir(ws_dir: Path) -> None:
     """Remove applicant files before the owner marker so partial failures remain discoverable."""
+    if ws_dir.is_symlink():
+        ws_dir.unlink()
+        return
     marker = ws_dir / ".docuready-sidecar-owner.json"
     for child in list(ws_dir.iterdir()):
         if child == marker:
             continue
-        if child.is_dir():
-            shutil.rmtree(child)
-        else:
+        if child.is_symlink() or not child.is_dir():
             child.unlink()
-    if marker.exists():
+        else:
+            shutil.rmtree(child)
+    if marker.exists() or marker.is_symlink():
         marker.unlink()
     ws_dir.rmdir()
 
@@ -1010,10 +1013,10 @@ def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
         return 0
     removed = 0
     for candidate in root.iterdir():
-        if not candidate.is_dir() or not candidate.name.startswith("docuready-wf-"):
+        if candidate.is_symlink() or not candidate.is_dir() or not candidate.name.startswith("docuready-wf-"):
             continue
         marker = candidate / ".docuready-sidecar-owner.json"
-        if not marker.is_file():
+        if marker.is_symlink() or not marker.is_file():
             continue
         try:
             meta = json.loads(marker.read_text(encoding="utf-8"))

@@ -330,9 +330,9 @@ export class SidecarManager extends EventEmitter {
       }
       if (!this.isShuttingDown && isCurrentChild) {
         console.warn(`[sidecar:exit] Process exited with code ${code}, signal ${signal}`);
-        this.rejectAllPending(
-          new Error(`Sidecar process exited unexpectedly (code: ${code}, signal: ${signal})`)
-        );
+        const exitErr = new Error(`Sidecar process exited unexpectedly (code: ${code}, signal: ${signal})`);
+        this.rejectAllPending(exitErr);
+        this.emit("sidecar-exited", exitErr);
       }
     });
   }
@@ -350,7 +350,6 @@ export class SidecarManager extends EventEmitter {
     }
     this.pendingAuditsByReqId.clear();
     this.activeAuditReqIdsByTarget.clear();
-    this.emit("sidecar-exited", err);
   }
 
   private handleStdoutLine(line: string): void {
@@ -977,6 +976,9 @@ export class SidecarManager extends EventEmitter {
       if (activeInfo) {
         activeInfo.cancelling = false;
         await Promise.race([activeInfo.settled, new Promise((r) => setTimeout(r, 1000))]);
+        if (activeReqId && activeInfo.timedOutError && this.pendingRequests.has(activeReqId)) {
+          this.rejectPendingRequest(activeReqId, activeInfo.timedOutError);
+        }
       }
       return {
         jobId: activeJobId,

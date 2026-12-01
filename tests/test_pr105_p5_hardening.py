@@ -154,8 +154,8 @@ def test_redact_exports_scrub_applicant_filenames_in_duplicate_messages_and_reas
     for p in pkt_src.glob("*.pdf"):
         if p.name != "income_cert.pdf":
             shutil.copy2(p, pkt_dir / p.name)
-    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "alice_sharma_income_2026.pdf")
-    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "alice_sharma_income_copy.pdf")
+    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "Akriti_Lohani_income_2026.pdf")
+    shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "Smruti 9876543210.pdf")
 
     pipeline = AuditPipeline(as_of=date(2026, 11, 16))
     audit, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_PII_DUP")
@@ -167,9 +167,10 @@ def test_redact_exports_scrub_applicant_filenames_in_duplicate_messages_and_reas
     md_text = generate_readiness_summary_markdown(audit, redact=True, canonical=True)
 
     for payload in (str(redacted_dict), json_text, md_text):
-        assert "alice_sharma_income_2026.pdf" not in payload
-        assert "alice_sharma_income_copy.pdf" not in payload
-        assert "alice_sharma" not in payload.lower()
+        assert "Akriti_Lohani_income_2026.pdf" not in payload
+        assert "akriti_lohani" not in payload.lower()
+        assert "Smruti 9876543210.pdf" not in payload
+        assert "smruti" not in payload.lower()
 
 
 def test_compare_names_mixed_script_tokens_return_review() -> None:

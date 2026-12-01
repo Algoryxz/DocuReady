@@ -234,11 +234,11 @@ def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
 
     for f in redacted.get("findings", []):
         if "message" in f and f["message"]:
-            f["message"] = redact_noncanonical_filenames(redact_text_pii(f["message"]), extra_names)
+            f["message"] = redact_text_pii(redact_noncanonical_filenames(f["message"], extra_names))
 
         # Preserve remediation action guidance while sanitizing PII
         if "remediation" in f and f["remediation"]:
-            f["remediation"] = redact_noncanonical_filenames(redact_text_pii(f["remediation"]), extra_names)
+            f["remediation"] = redact_text_pii(redact_noncanonical_filenames(f["remediation"], extra_names))
 
         for ev in f.get("evidence", []):
             if "raw_snippet" in ev and ev["raw_snippet"]:
@@ -257,7 +257,7 @@ def redact_audit_result_dict(result_dict: Dict[str, Any]) -> Dict[str, Any]:
                     f"[REDACTED DOCUMENT {idx}]" for idx, _ in enumerate(dups, 1)
                 ]
             if slot.get("reason"):
-                slot["reason"] = redact_noncanonical_filenames(redact_text_pii(slot["reason"]), extra_names)
+                slot["reason"] = redact_text_pii(redact_noncanonical_filenames(slot["reason"], extra_names))
 
     # If extracted documents or fields are in the payload, redact field values
     if "documents" in redacted and isinstance(redacted["documents"], dict):

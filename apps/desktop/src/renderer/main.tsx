@@ -598,6 +598,19 @@ function App(): React.JSX.Element {
     try {
       const cancelRes = await window.docureadyDesktop.cancelAudit(targetId);
       if (cancelRes.status !== "cancelled") {
+        if (cancelRes.error?.code === "CANCEL_RECOVERY" && appSession && targetId === appSession.app_id) {
+          sessionGenerationRef.current += 1;
+          setAppSession(null);
+          setWorkflowStage("NO_APPLICATION");
+          setAuditSourceId(null);
+          setAuditStatus("idle");
+          setAuditResult(null);
+          setProgress(null);
+          setErrorMessage(
+            `${cancelRes.error.message} Your previous application session has ended; please refresh or clear the session.`
+          );
+          return;
+        }
         setErrorMessage(cancelRes.error?.message || "Unable to cancel active audit.");
         return;
       }
