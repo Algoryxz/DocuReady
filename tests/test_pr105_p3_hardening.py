@@ -94,18 +94,20 @@ def test_workflow_batch_upload_is_atomic_on_copy_hash_and_move_failures(tmp_path
     assert mgr.get_session(session.app_id).audit_result is not None
     assert not (ws_dir / "income_cert.pdf").exists()
 
-    # 4. Failure on final move (2nd move in Phase 2) -> 1st moved file is rolled back
-    orig_move = shutil.move
-    move_calls = 0
+    # 4. Failure on final atomic replace (2nd os.replace in Phase 2) -> 1st moved file is rolled back
+    import os as _os
 
-    def _fail_second_move(src, dst, *args, **kwargs):
-        nonlocal move_calls
-        move_calls += 1
-        if move_calls == 2:
+    orig_replace = _os.replace
+    replace_calls = 0
+
+    def _fail_second_replace(src, dst):
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == 2:
             raise OSError("move failed on final")
-        return orig_move(src, dst, *args, **kwargs)
+        return orig_replace(src, dst)
 
-    with patch("docuready.workflow.shutil.move", side_effect=_fail_second_move):
+    with patch("docuready.workflow.os.replace", side_effect=_fail_second_replace):
         with pytest.raises(OSError, match="move failed on final"):
             mgr.add_documents(session.app_id, [str(f1), str(f2)])
     s_after_4 = mgr.get_session(session.app_id)

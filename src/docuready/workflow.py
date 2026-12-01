@@ -348,13 +348,23 @@ class ApplicantWorkflowManager:
         return True
 
     def clear_sessions(self) -> int:
-        """Dispose all in-memory applicant sessions and remove their per-session workspaces."""
-        count = len(self._sessions)
-        for rec in list(self._sessions.values()):
+        """Dispose all in-memory applicant sessions only after their per-session workspaces are removed."""
+        cleared = 0
+        failed: list[str] = []
+        for app_id, rec in list(self._sessions.items()):
             if rec.workspace_dir.exists():
-                shutil.rmtree(rec.workspace_dir, ignore_errors=True)
-        self._sessions.clear()
-        return count
+                try:
+                    shutil.rmtree(rec.workspace_dir)
+                except OSError as exc:
+                    failed.append(f"{app_id}: {exc}")
+                    continue
+            del self._sessions[app_id]
+            cleared += 1
+        if failed:
+            raise RuntimeError(
+                f"Incomplete session disposal for {len(failed)} session(s): {'; '.join(failed)}"
+            )
+        return cleared
 
     def _require_session(self, app_id: str) -> _SessionRecord:
         if not isinstance(app_id, str) or app_id not in self._sessions:
@@ -425,12 +435,12 @@ class ApplicantWorkflowManager:
             if d.state == DocumentLifecycleState.ACTIVE
         }
         staging_dir = rec.workspace_dir / ".staging"
-        staging_dir.mkdir(parents=True, exist_ok=True)
         batch_lower_names = set(active_lower_names)
         prepared: List[tuple[Path, Path, Path, str, int]] = []
         committed_dests: List[Path] = []
 
         try:
+            staging_dir.mkdir(parents=True, exist_ok=True)
             # Phase 1: Validate and stage all accepted files before mutating workspace or session state
             for raw_path in file_paths:
                 p = Path(raw_path)
@@ -470,10 +480,10 @@ class ApplicantWorkflowManager:
                 batch_lower_names.add(p.name.lower())
                 prepared.append((p, temp_staged, dest, file_hash, size))
 
-            # Phase 2: Controlled commit into active workspace with full rollback on move error
+            # Phase 2: Controlled same-filesystem atomic commit with full rollback on error
             for p, temp_staged, dest, file_hash, size in prepared:
-                shutil.move(str(temp_staged), str(dest))
                 committed_dests.append(dest)
+                os.replace(str(temp_staged), str(dest))
 
             now_iso = datetime.now(timezone.utc).isoformat()
             for p, _temp_staged, _dest, file_hash, size in prepared:
@@ -879,23 +889,28 @@ class ApplicantWorkflowManager:
         return rec.state.model_copy(deep=True)
 
 
-def _is_pid_alive(pid: int) -> bool:
-    """Return True if a process with the given PID is currently running."""
-    if pid <= 0:
-        return False
+def _is_pid_alive(pid: int) -> Optional[bool]:
+    """Return True if alive, False if confirmed dead, or None if liveness is indeterminate."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
     if sys.platform == "win32":
         import ctypes
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        ERROR_INVALID_PARAMETER = 87
         STILL_ACTIVE = 259
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ctypes.set_last_error(0)
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False
+            err = ctypes.get_last_error()
+            if err == ERROR_INVALID_PARAMETER:
+                return False
+            return None
         try:
             exit_code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return False
+                return None
             return exit_code.value == STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)
@@ -906,12 +921,12 @@ def _is_pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     except OSError:
-        return False
+        return None
     return True
 
 
 def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
-    """Remove orphaned manager-owned docuready-wf-* temp workspaces from dead processes."""
+    """Remove orphaned manager-owned docuready-wf-* temp workspaces from confirmed-dead processes."""
     root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
     if not root.is_dir():
         return 0
@@ -929,7 +944,13 @@ def cleanup_orphaned_owned_workspaces(temp_root: Optional[Path] = None) -> int:
         if not isinstance(meta, dict) or meta.get("managed") is not True:
             continue
         pid = meta.get("pid")
-        if not isinstance(pid, int) or isinstance(pid, bool) or _is_pid_alive(pid):
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            logger.warning("Ignoring malformed owner PID %r in %s", pid, candidate.name)
+            continue
+        alive = _is_pid_alive(pid)
+        if alive is not False:
+            if alive is None:
+                logger.warning("Preserving workspace %s because owner PID %s liveness is unknown", candidate.name, pid)
             continue
         try:
             shutil.rmtree(candidate)

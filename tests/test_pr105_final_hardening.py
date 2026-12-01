@@ -56,7 +56,7 @@ class _BoundedSidecarClient:
         assert self.proc.stdin and self.proc.stdout and self.proc.stderr
         self._stdout_q: queue.Queue[bytes | None] = queue.Queue()
         self._stderr_chunks: list[bytes] = []
-        self._stderr_lock = threading.Lock()
+        self._stderr_cond = threading.Condition()
         self._stdout_thread = threading.Thread(target=self._pump_stdout, daemon=True)
         self._stderr_thread = threading.Thread(target=self._pump_stderr, daemon=True)
         self._stdout_thread.start()
@@ -79,12 +79,27 @@ class _BoundedSidecarClient:
             chunk = self.proc.stderr.readline()
             if not chunk:
                 break
-            with self._stderr_lock:
+            with self._stderr_cond:
                 self._stderr_chunks.append(chunk)
+                self._stderr_cond.notify_all()
 
     def stderr_text(self) -> str:
-        with self._stderr_lock:
+        with self._stderr_cond:
             return b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+
+    def wait_for_stderr(self, substring: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        with self._stderr_cond:
+            while True:
+                text = b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+                if substring in text:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Timed out waiting for stderr substring {substring!r}; got {text!r}"
+                    )
+                self._stderr_cond.wait(timeout=remaining)
 
     def send(self, payload: dict[str, object]) -> None:
         assert self.proc.stdin is not None
@@ -340,15 +355,23 @@ def test_bounded_sidecar_client_times_out_and_reaps_silent_child() -> None:
         "sys.stderr.flush()\n"
         "time.sleep(30)\n"
     )
-    t0 = time.monotonic()
     with _BoundedSidecarClient([sys.executable, "-c", silent_script]) as client:
         proc = client.proc
+        client.wait_for_stderr("silent-child-diag", timeout=5.0)
+        t0 = time.monotonic()
         with pytest.raises(TimeoutError) as exc_info:
             client.read_frame(timeout=0.4)
         elapsed = time.monotonic() - t0
         assert elapsed < 3.0
         assert "silent-child-diag" in str(exc_info.value)
     assert proc.poll() is not None
+
+    # Child that never emits the expected stderr marker also times out cleanly and is reaped
+    with _BoundedSidecarClient([sys.executable, "-c", "import time; time.sleep(30)"]) as client2:
+        proc2 = client2.proc
+        with pytest.raises(TimeoutError):
+            client2.wait_for_stderr("never-written", timeout=0.25)
+    assert proc2.poll() is not None
 
 
 def test_sidecar_shutdown_survives_cleanup_permission_error(capsys: pytest.CaptureFixture[str]) -> None:

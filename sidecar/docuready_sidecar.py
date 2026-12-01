@@ -82,8 +82,15 @@ def _register_operation(request_id: str, target_id: str) -> threading.Event:
         return ev
 
 
-def _unregister_operation(request_id: str) -> None:
+def _unregister_operation(
+    request_id: str, expected_event: Optional[threading.Event] = None
+) -> None:
     with _ACTIVE_LOCK:
+        existing = _OPERATIONS_BY_REQ_ID.get(request_id)
+        if existing is None:
+            return
+        if expected_event is not None and existing[1] is not expected_event:
+            return
         entry = _OPERATIONS_BY_REQ_ID.pop(request_id, None)
         if entry is not None:
             target_id, _ = entry
@@ -643,8 +650,8 @@ def _dispatch_request(
             }
         )
     finally:
-        if isinstance(request_id, str) and request_id:
-            _unregister_operation(request_id)
+        if cancel_event is not None and isinstance(request_id, str) and request_id:
+            _unregister_operation(request_id, expected_event=cancel_event)
     return False
 
 
