@@ -199,9 +199,11 @@ function App(): React.JSX.Element {
   }, [showDiagnosticsModal]);
 
   const handleSelectDocuments = async () => {
+    const opGen = sessionGenerationRef.current;
     try {
       setErrorMessage(null);
       const selected = await window.docureadyDesktop.selectDocuments();
+      if (sessionGenerationRef.current !== opGen) return;
       if (selected.length > 0) {
         // If an audit was already run, invalidate old audit results since documents changed
         if (auditResult) {
@@ -219,6 +221,7 @@ function App(): React.JSX.Element {
             appSession.app_id,
             selected.map((d) => d.id)
           );
+          if (sessionGenerationRef.current !== opGen) return;
           setAppSession(wfRes.session);
           setWorkflowStage(wfRes.session.stage);
           const acceptedIdSet = wfRes.acceptedDocumentIds

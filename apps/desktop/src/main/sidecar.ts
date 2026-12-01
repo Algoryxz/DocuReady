@@ -760,7 +760,19 @@ export class SidecarManager extends EventEmitter {
         { code }
       );
     }
-    return this.validateWorkflowSession(response.result.session);
+    const committedOutcome: ReplacementOutcome =
+      response.result.replacement_outcome === "COMMITTED_NO_REAUDIT"
+        ? "COMMITTED_NO_REAUDIT"
+        : "COMMITTED_REAUDITED";
+    try {
+      return this.validateWorkflowSession(response.result.session);
+    } catch (err) {
+      throw new ReplacementOutcomeError(
+        err instanceof Error ? err.message : String(err),
+        committedOutcome,
+        { cause: err }
+      );
+    }
   }
 
   public async getWorkflowSession(appId: string): Promise<unknown> {

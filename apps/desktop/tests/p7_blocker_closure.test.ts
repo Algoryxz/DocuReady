@@ -333,3 +333,70 @@ test("P7 §4: reconcileRefreshSession uploads documents added while startApplica
     "backend-doc-b": "doc-b"
   });
 });
+
+test("P8: committed replacement with session validation error still commits desktop ownership", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p8-valfail-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  await ws.initialize();
+  const f = path.join(tmpWs, "rep.pdf");
+  await fs.writeFile(f, "%PDF-1.4\n%rep\n");
+  const doc = await ws.registerDocument(f);
+  assert.ok(doc);
+
+  const sidecar = new SidecarManager(ws.getWorkspaceRoot());
+  sidecar.sendRequest = async (_method, _params, _timeout, options) => {
+    options?.onDispatched?.();
+    return {
+      protocol: 1,
+      ok: true,
+      result: {
+        replacement_outcome: "COMMITTED_REAUDITED",
+        // Invalid audit_result payload causes validateWorkflowSession to throw
+        session: { app_id: "app-aaaaaaaaaaaa", audit_result: { invalid_audit: true } }
+      }
+    };
+  };
+
+  ipcHandlers.clear();
+  new IpcHandlerRegistry(ws, sidecar, false).registerAll();
+  const replaceHandler = ipcHandlers.get("workflow:replace-document")!;
+
+  await assert.rejects(
+    replaceHandler(trustedEvent, {
+      appId: "app-aaaaaaaaaaaa",
+      documentId: doc.id,
+      slotId: "income_certificate"
+    }),
+    (err: unknown) => err instanceof ReplacementOutcomeError && err.outcome === "COMMITTED_REAUDITED"
+  );
+
+  // Ownership MUST remain committed to app-aaaaaaaaaaaa so app-bbbbbbbbbbbb is rejected
+  await assert.rejects(
+    ws.stageWorkflowDocuments("app-bbbbbbbbbbbb", [doc.id]),
+    /owned by another applicant session/i
+  );
+});
+
+test("P8: WorkspaceManager.registerDocument assigns a new ID when file content changes at the same path", async (t) => {
+  const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-p8-reid-"));
+  t.after(() => fs.rm(tmpWs, { recursive: true, force: true }));
+
+  const ws = new WorkspaceManager(path.join(tmpWs, "ws"));
+  await ws.initialize();
+  const f = path.join(tmpWs, "doc.pdf");
+  await fs.writeFile(f, "%PDF-1.4\n%version1\n");
+  const d1 = await ws.registerDocument(f);
+  assert.ok(d1);
+
+  // Same unchanged file -> reuses ID
+  const d1Again = await ws.registerDocument(f);
+  assert.strictEqual(d1Again?.id, d1.id);
+
+  // Modified file at the same path -> new ID
+  await fs.writeFile(f, "%PDF-1.4\n%version2-modified\n");
+  const d2 = await ws.registerDocument(f);
+  assert.ok(d2);
+  assert.notStrictEqual(d2.id, d1.id);
+});

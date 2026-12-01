@@ -43,6 +43,7 @@ export interface StoredDocument {
   mimeType: SupportedMimeType;
   fileType: SupportedFileType;
   originalPath: string;
+  sha256?: string;
   ownerAppId?: string | null;
   pendingClaimAppId?: string | null;
   pendingClaimTokens?: Set<string>;
@@ -114,8 +115,11 @@ export class WorkspaceManager {
       );
     }
 
+    const fileBytes = await fs.readFile(resolvedPath);
+    const sha256 = crypto.createHash("sha256").update(fileBytes).digest("hex");
+
     for (const existing of this.documents.values()) {
-      if (existing.originalPath === resolvedPath) {
+      if (existing.originalPath === resolvedPath && existing.sha256 === sha256) {
         return {
           id: existing.id,
           name: existing.name,
@@ -145,7 +149,8 @@ export class WorkspaceManager {
       size: sizeCheck.size,
       mimeType: sigCheck.mimeType,
       fileType: sigCheck.fileType,
-      originalPath: resolvedPath
+      originalPath: resolvedPath,
+      sha256
     };
 
     this.documents.set(id, stored);

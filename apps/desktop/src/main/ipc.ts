@@ -313,10 +313,12 @@ export class IpcHandlerRegistry {
       } catch (err) {
         if (err instanceof ReplacementOutcomeError) {
           if (
+            err.outcome === "COMMITTED_REAUDITED" ||
+            err.outcome === "COMMITTED_NO_REAUDIT" ||
             err.outcome === "COMMITTED_REAUDIT_FAILED" ||
             err.outcome === "COMMITTED_REAUDIT_CANCELLED"
           ) {
-            // Backend committed the new active version before re-audit failed/cancelled
+            // Backend committed the new active version
             staged.commit([documentId.trim()]);
           } else if (err.outcome === "OUTCOME_UNKNOWN") {
             // Worker failed/timed out after dispatch; keep safe reservation until reconciled

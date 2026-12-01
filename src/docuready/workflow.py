@@ -805,13 +805,13 @@ class ApplicantWorkflowManager:
 
             moved_old = False
             try:
-                shutil.move(str(old_active_path), str(archived_abs))
+                os.replace(str(old_active_path), str(archived_abs))
                 moved_old = True
-                shutil.move(str(temp_staged), str(new_active_path))
+                os.replace(str(temp_staged), str(new_active_path))
             except Exception as move_exc:
                 if moved_old and archived_abs.exists() and not old_active_path.exists():
                     try:
-                        shutil.move(str(archived_abs), str(old_active_path))
+                        os.replace(str(archived_abs), str(old_active_path))
                     except Exception as restore_exc:
                         rec.repair_required = True
                         target_doc.state = DocumentLifecycleState.SUPERSEDED
@@ -820,6 +820,7 @@ class ApplicantWorkflowManager:
                         _refresh_staged_documents(rec)
                         rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
                         rec.state.audit_result = None
+                        rec.state.slot_statuses = []
                         rec.state.audit_stale = True
                         rec.state.last_error = (
                             f"Replacement failed and original file restoration failed; session requires reset: {restore_exc}"

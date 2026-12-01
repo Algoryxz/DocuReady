@@ -57,18 +57,19 @@ def test_replace_document_restore_failure_marks_recoverable_error(tmp_path: Path
     new_pdf = tmp_path / "income_cert_v2.pdf"
     new_pdf.write_bytes(b"%PDF-1.4\n%new\n")
 
-    real_move = shutil.move
+    import os
+    real_replace = os.replace
     call_count = {"n": 0}
 
-    def failing_move(src: str, dst: str, *args, **kwargs):
+    def failing_replace(src: str, dst: str, *args, **kwargs):
         call_count["n"] += 1
         if call_count["n"] == 1:
-            # First move: archive original -> succeeds
-            return real_move(src, dst, *args, **kwargs)
-        # Second move (install new) AND third move (restore original) -> fail
-        raise OSError("simulated disk failure during move")
+            # First replace: archive original -> succeeds
+            return real_replace(src, dst, *args, **kwargs)
+        # Second replace (install new) AND third replace (restore original) -> fail
+        raise OSError("simulated disk failure during replace")
 
-    monkeypatch.setattr(shutil, "move", failing_move)
+    monkeypatch.setattr(os, "replace", failing_replace)
 
     with pytest.raises(RuntimeError, match="session requires repair or reset"):
         mgr.replace_document(app_id, str(new_pdf), target_doc_id=target_doc_id)
@@ -76,6 +77,7 @@ def test_replace_document_restore_failure_marks_recoverable_error(tmp_path: Path
     broken = mgr.get_session(app_id)
     assert broken.stage == WorkflowStage.RECOVERABLE_ERROR
     assert broken.audit_result is None
+    assert broken.slot_statuses == []
     assert broken.audit_stale is True
     assert broken.last_error is not None and "requires reset" in broken.last_error
     # Displaced original must NOT remain ACTIVE or staged; archived file is preserved
@@ -94,3 +96,46 @@ def test_replace_document_restore_failure_marks_recoverable_error(tmp_path: Path
 
     # Reset disposes the damaged workspace cleanly
     assert mgr.clear_sessions() == 1
+
+
+def test_replace_document_and_reaudit_updates_duplicate_slot_filenames(tmp_path: Path) -> None:
+    from datetime import date
+    from docuready.domain.models import DocumentType
+    from docuready.pipeline import AuditPipeline
+
+    repo_root = Path(__file__).resolve().parents[1]
+    pkt_src = repo_root / "synthetic_data" / "pkt_01_clean"
+    pkt_dir = tmp_path / "dup_pkt"
+    pkt_dir.mkdir()
+    for p in pkt_src.glob("*.pdf"):
+        shutil.copy2(p, pkt_dir / p.name)
+    # Create duplicate income certificate in the same packet
+    shutil.copy2(pkt_dir / "income_cert.pdf", pkt_dir / "income_cert_dup.pdf")
+
+    rep_pdf = tmp_path / "income_cert_v2.pdf"
+    shutil.copy2(pkt_dir / "income_cert.pdf", rep_pdf)
+
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    audit1, docs1 = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_DUP")
+    inc_slot1 = next(s for s in audit1.slot_statuses if s.slot_id == "income_certificate")
+    assert inc_slot1.state == "DUPLICATE"
+    assert "income_cert.pdf" in inc_slot1.duplicate_documents
+    assert "income_cert_dup.pdf" in inc_slot1.duplicate_documents
+
+    audit2, _docs2 = pipeline.replace_document_and_reaudit(
+        docs1,
+        str(rep_pdf),
+        DocumentType.INCOME_CERT,
+        packet_id="PKT_DUP_REPLACED",
+        source_packet_id="PKT_DUP",
+    )
+    inc_slot2 = next(s for s in audit2.slot_statuses if s.slot_id == "income_certificate")
+    assert inc_slot2.state == "DUPLICATE"
+    assert "income_cert_v2.pdf" in inc_slot2.duplicate_documents
+    assert "income_cert_dup.pdf" in inc_slot2.duplicate_documents
+    assert "income_cert.pdf" not in inc_slot2.duplicate_documents
+
+    dup_finding = next(f for f in audit2.findings if f.rule_id == "RULE-SLOT-DUP")
+    assert "income_cert_v2.pdf" in dup_finding.message
+    assert "income_cert_dup.pdf" in dup_finding.message
+    assert "income_cert.pdf" not in dup_finding.message
