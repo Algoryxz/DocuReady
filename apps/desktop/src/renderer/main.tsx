@@ -54,6 +54,7 @@ function App(): React.JSX.Element {
   const [isReplacing, setIsReplacing] = useState<boolean>(false);
   const [replacementStatus, setReplacementStatus] = useState<"idle" | "running" | "succeeded" | "failed">("idle");
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
+  const [desktopDocIdByBackendDocId, setDesktopDocIdByBackendDocId] = useState<Record<string, string>>({});
 
   useEffect(() => {
     // Initial health check
@@ -215,8 +216,13 @@ function App(): React.JSX.Element {
           );
           setAppSession(wfRes.session);
           setWorkflowStage(wfRes.session.stage);
+          const acceptedIdSet = wfRes.acceptedDocumentIds
+            ? new Set(wfRes.acceptedDocumentIds)
+            : null;
           const acceptedNames = new Set(wfRes.upload.accepted);
-          const committedAdditions = selected.filter((d) => acceptedNames.has(d.name));
+          const committedAdditions = acceptedIdSet
+            ? selected.filter((d) => acceptedIdSet.has(d.id))
+            : selected.filter((d) => acceptedNames.has(d.name));
           if (committedAdditions.length > 0) {
             setDocuments((prev) => {
               const existingIds = new Set(prev.map((d) => d.id));
@@ -226,6 +232,23 @@ function App(): React.JSX.Element {
                 setActiveDocumentId(next[0].id);
               }
               return next;
+            });
+            setDesktopDocIdByBackendDocId((prevMap) => {
+              const nextMap = { ...prevMap };
+              const activeSessionDocs = (wfRes.session.documents || []).filter(
+                (sd) => sd.state === "ACTIVE" && !(sd.doc_id in nextMap)
+              );
+              for (const addedDoc of committedAdditions) {
+                const match = activeSessionDocs.find(
+                  (sd) => sd.file_name === addedDoc.name || sd.stored_name.includes(addedDoc.id)
+                );
+                if (match) {
+                  nextMap[match.doc_id] = addedDoc.id;
+                  const idx = activeSessionDocs.indexOf(match);
+                  if (idx >= 0) activeSessionDocs.splice(idx, 1);
+                }
+              }
+              return nextMap;
             });
           }
           if (wfRes.upload.rejected.length > 0) {
@@ -437,9 +460,21 @@ function App(): React.JSX.Element {
       setSelectedRuleId(null);
       setSelectedEvidenceId(null);
 
+      const replacedDesktopId = desktopDocIdByBackendDocId[targetDoc.doc_id];
       setDocuments((prev) => {
-        const filtered = prev.filter((d) => d.name !== targetDoc.file_name && d.id !== replacementCandidate.id);
+        const filtered = prev.filter(
+          (d) => (replacedDesktopId ? d.id !== replacedDesktopId : true) && d.id !== replacementCandidate.id
+        );
         return [...filtered, replacementCandidate];
+      });
+      const newBackendDocId = updated.replacement_history?.at(-1)?.replacement_doc_id;
+      setDesktopDocIdByBackendDocId((prevMap) => {
+        const nextMap = { ...prevMap };
+        delete nextMap[targetDoc.doc_id];
+        if (newBackendDocId) {
+          nextMap[newBackendDocId] = replacementCandidate.id;
+        }
+        return nextMap;
       });
       setActiveDocumentId(replacementCandidate.id);
       setReplacementCandidate(null);
@@ -471,9 +506,21 @@ function App(): React.JSX.Element {
           setAuditResult(refreshed.audit_result ?? null);
           setAuditSourceId(refreshed.audit_result ? refreshed.app_id : null);
           if ((refreshed.replacement_history || []).length > prevHistoryCount) {
+            const replacedDesktopId = desktopDocIdByBackendDocId[targetDoc.doc_id];
             setDocuments((prev) => {
-              const filtered = prev.filter((d) => d.name !== targetDoc.file_name && d.id !== replacementCandidate.id);
+              const filtered = prev.filter(
+                (d) => (replacedDesktopId ? d.id !== replacedDesktopId : true) && d.id !== replacementCandidate.id
+              );
               return [...filtered, replacementCandidate];
+            });
+            const newBackendDocId = refreshed.replacement_history?.at(-1)?.replacement_doc_id;
+            setDesktopDocIdByBackendDocId((prevMap) => {
+              const nextMap = { ...prevMap };
+              delete nextMap[targetDoc.doc_id];
+              if (newBackendDocId) {
+                nextMap[newBackendDocId] = replacementCandidate.id;
+              }
+              return nextMap;
             });
             setActiveDocumentId(replacementCandidate.id);
             setReplacementCandidate(null);
@@ -576,6 +623,7 @@ function App(): React.JSX.Element {
       setReplacementStatus("idle");
       setReplacementMessage(null);
       setIsReplacing(false);
+      setDesktopDocIdByBackendDocId({});
       setAuditSourceId(null);
       setAuditStatus("idle");
       setProgress(null);

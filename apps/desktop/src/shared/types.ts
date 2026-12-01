@@ -583,6 +583,7 @@ export interface ReplaceWorkflowDocumentOptions {
 export interface WorkflowUploadResponse {
   session: ApplicantSessionState;
   upload: UploadResult;
+  acceptedDocumentIds?: string[];
 }
 
 export interface DocuReadyBridge {

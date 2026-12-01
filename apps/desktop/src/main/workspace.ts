@@ -44,6 +44,7 @@ export interface StoredDocument {
   fileType: SupportedFileType;
   originalPath: string;
   ownerAppId?: string | null;
+  ownerClaimToken?: string | null;
 }
 
 export interface StoredPacket {
@@ -172,23 +173,21 @@ export class WorkspaceManager {
   public async stageWorkflowDocuments(
     appId: string,
     documentIds: string[]
-  ): Promise<{ stagingDir: string; stagedPaths: string[]; cleanup: () => Promise<void> }> {
+  ): Promise<{
+    stagingDir: string;
+    stagedPaths: string[];
+    stagedDocIds: string[];
+    stagedFilenames: string[];
+    cleanup: () => Promise<void>;
+  }> {
     const cleanAppId = this.validateAppId(appId);
     if (!Array.isArray(documentIds) || documentIds.length === 0) {
       throw new Error("At least one document ID is required for staging.");
     }
 
-    await fs.mkdir(this.workspaceRoot, { recursive: true });
-    const realRoot = await fs.realpath(this.workspaceRoot);
-    const stagingDirName = `wf-stage-${cleanAppId}-${crypto.randomUUID().slice(0, 8)}`;
-    const stagingDir = path.join(realRoot, stagingDirName);
-    await fs.mkdir(stagingDir, { recursive: true });
-    const realStagingDir = await fs.realpath(stagingDir);
-
-    const stagedPaths: string[] = [];
-    const seenNames = new Set<string>();
-    const previousOwners = new Map<string, string | null | undefined>();
-
+    // Preflight all document IDs and ownership BEFORE creating any staging directory
+    const claimToken = crypto.randomUUID();
+    const claimedDocIds = new Set<string>();
     for (const docId of documentIds) {
       const doc = this.documents.get(docId);
       if (!doc) {
@@ -197,15 +196,31 @@ export class WorkspaceManager {
       if (doc.ownerAppId != null && doc.ownerAppId !== cleanAppId) {
         throw new Error(`Document ID '${docId}' is owned by another applicant session.`);
       }
-      previousOwners.set(docId, doc.ownerAppId);
     }
 
     for (const docId of documentIds) {
       const doc = this.documents.get(docId)!;
-      doc.ownerAppId = cleanAppId;
+      if (doc.ownerAppId == null) {
+        doc.ownerAppId = cleanAppId;
+        doc.ownerClaimToken = claimToken;
+        claimedDocIds.add(docId);
+      }
     }
 
+    let realStagingDir = "";
+    const stagedPaths: string[] = [];
+    const stagedDocIds: string[] = [];
+    const stagedFilenames: string[] = [];
+    const seenNames = new Set<string>();
+
     try {
+      await fs.mkdir(this.workspaceRoot, { recursive: true });
+      const realRoot = await fs.realpath(this.workspaceRoot);
+      const stagingDirName = `wf-stage-${cleanAppId}-${crypto.randomUUID().slice(0, 8)}`;
+      const stagingDir = path.join(realRoot, stagingDirName);
+      await fs.mkdir(stagingDir, { recursive: true });
+      realStagingDir = await fs.realpath(stagingDir);
+
       for (const docId of documentIds) {
         const doc = this.documents.get(docId)!;
 
@@ -234,15 +249,20 @@ export class WorkspaceManager {
 
         await fs.copyFile(resolvedSource, destPath);
         stagedPaths.push(destPath);
+        stagedDocIds.push(doc.id);
+        stagedFilenames.push(filename);
       }
     } catch (err) {
-      for (const [docId, prevOwner] of previousOwners.entries()) {
+      for (const docId of claimedDocIds) {
         const doc = this.documents.get(docId);
-        if (doc) {
-          doc.ownerAppId = prevOwner;
+        if (doc && doc.ownerClaimToken === claimToken) {
+          doc.ownerAppId = null;
+          doc.ownerClaimToken = null;
         }
       }
-      await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
+      if (realStagingDir) {
+        await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
+      }
       throw err;
     }
 
@@ -250,7 +270,7 @@ export class WorkspaceManager {
       await fs.rm(realStagingDir, { recursive: true, force: true }).catch(() => {});
     };
 
-    return { stagingDir: realStagingDir, stagedPaths, cleanup };
+    return { stagingDir: realStagingDir, stagedPaths, stagedDocIds, stagedFilenames, cleanup };
   }
 
   public async getDocumentContent(documentIdOrName: string): Promise<Buffer | null> {
@@ -311,13 +331,13 @@ export class WorkspaceManager {
         throw new Error("Total packet size exceeds the 200MB limit.");
       }
 
-      let filename = doc.name;
-      if (seenNames.has(filename)) {
+      let filename = doc.stagedName || doc.name;
+      if (seenNames.has(filename.toLowerCase())) {
         const ext = path.extname(doc.name);
         const base = path.basename(doc.name, ext);
         filename = `${base}_${doc.id}${ext}`;
       }
-      seenNames.add(filename);
+      seenNames.add(filename.toLowerCase());
 
       const destPath = path.join(packetDir, filename);
       // Validate directory traversal

@@ -26,6 +26,7 @@ export class IpcHandlerRegistry {
   private mainWindowName?: string;
   private auditResults: Map<string, AuditStatusResponse> = new Map();
   private workflowAuditGenerations: Map<string, number> = new Map();
+  private workflowAsOfByApp: Map<string, string> = new Map();
 
   private bumpWorkflowAuditGeneration(appId: string): number {
     const next = (this.workflowAuditGenerations.get(appId) ?? 0) + 1;
@@ -109,10 +110,23 @@ export class IpcHandlerRegistry {
       if (typeof appId !== "string" || !appId.trim() || !Array.isArray(documentIds) || documentIds.length === 0) {
         throw new Error("appId and non-empty documentIds are required.");
       }
-      this.bumpWorkflowAuditGeneration(appId.trim());
-      const staged = await this.workspaceManager.stageWorkflowDocuments(appId.trim(), documentIds);
+      const cleanAppId = appId.trim();
+      const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, documentIds);
       try {
-        return await this.sidecarManager.addWorkflowDocuments(appId.trim(), staged.stagedPaths);
+        // Linearize generation bump at actual mutation dispatch (after async staging completes)
+        this.bumpWorkflowAuditGeneration(cleanAppId);
+        const res = (await this.sidecarManager.addWorkflowDocuments(cleanAppId, staged.stagedPaths)) as {
+          session?: unknown;
+          upload?: { accepted?: string[]; rejected?: Array<{ file_name: string; reason: string }> };
+        };
+        const acceptedSet = new Set(res?.upload?.accepted ?? []);
+        const acceptedDocumentIds = staged.stagedDocIds.filter((_, idx) =>
+          acceptedSet.has(staged.stagedFilenames[idx])
+        );
+        return {
+          ...res,
+          acceptedDocumentIds
+        };
       } finally {
         await staged.cleanup();
       }
@@ -131,10 +145,32 @@ export class IpcHandlerRegistry {
         throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
       }
       const cleanAppId = appId.trim();
-      if (asOf !== undefined) {
-        this.bumpWorkflowAuditGeneration(cleanAppId);
+      const knownAsOf = this.workflowAsOfByApp.get(cleanAppId) ?? this.auditResults.get(cleanAppId)?.result?.as_of;
+      const isDateChange = asOf !== undefined && knownAsOf !== undefined && knownAsOf !== asOf;
+      const valGeneration = isDateChange
+        ? this.bumpWorkflowAuditGeneration(cleanAppId)
+        : this.getWorkflowAuditGeneration(cleanAppId);
+      const session = (await this.sidecarManager.validateWorkflowDocuments(cleanAppId, asOf)) as {
+        as_of?: string;
+        audit_result?: unknown;
+      };
+      if (session?.as_of) {
+        this.workflowAsOfByApp.set(cleanAppId, session.as_of);
       }
-      return await this.sidecarManager.validateWorkflowDocuments(cleanAppId, asOf);
+      if (this.getWorkflowAuditGeneration(cleanAppId) === valGeneration) {
+        if (session?.audit_result != null) {
+          const validated = assertRedactedAuditResult(session.audit_result);
+          this.auditResults.set(cleanAppId, {
+            jobId: `job-${cleanAppId}`,
+            packetId: cleanAppId,
+            status: "completed",
+            result: validated
+          });
+        } else {
+          this.auditResults.delete(cleanAppId);
+        }
+      }
+      return session;
     });
 
     ipcMain.handle("workflow:execute", async (event, arg: unknown) => {
@@ -152,8 +188,12 @@ export class IpcHandlerRegistry {
       const cleanAppId = appId.trim();
       const execGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
       const session = (await this.sidecarManager.executeWorkflowScheme(cleanAppId, asOf)) as {
+        as_of?: string;
         audit_result?: unknown;
       };
+      if (session?.as_of) {
+        this.workflowAsOfByApp.set(cleanAppId, session.as_of);
+      }
       if (this.getWorkflowAuditGeneration(cleanAppId) === execGeneration) {
         if (session?.audit_result != null) {
           const validated = assertRedactedAuditResult(session.audit_result);
@@ -214,9 +254,10 @@ export class IpcHandlerRegistry {
         cleanSlotId = slotId.trim();
       }
 
-      const replaceGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
       try {
+        // Linearize generation bump at actual mutation dispatch (after async staging completes)
+        const replaceGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
         const session = (await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
           targetDocId: cleanTargetDocId,
           slotId: cleanSlotId,
@@ -405,10 +446,11 @@ export class IpcHandlerRegistry {
         }
 
         const cancelledStatus = await this.sidecarManager.cancelAudit(packetId);
-        this.auditResults.set(packetId, cancelledStatus);
-
-        if (packetId.startsWith("pkt-")) {
-          await this.workspaceManager.cleanPacket(packetId);
+        if (cancelledStatus.status === "cancelled") {
+          this.auditResults.set(packetId, cancelledStatus);
+          if (packetId.startsWith("pkt-")) {
+            await this.workspaceManager.cleanPacket(packetId);
+          }
         }
 
         return cancelledStatus;
@@ -544,20 +586,17 @@ export class IpcHandlerRegistry {
     ipcMain.handle("session:clear", async (event): Promise<ClearSessionResult> => {
       this.validateSender(event);
 
-      // Cancel any running sidecar jobs and clear caches
-      try {
-        await this.sidecarManager.cancelAudit("all");
-      } catch {
-        // Ignore cancellation errors on session clear
-      }
-      try {
+      if (this.sidecarManager.isRunning()) {
+        const cancelRes = await this.sidecarManager.cancelAudit("all");
+        if (cancelRes.status === "failed" && cancelRes.error?.code !== "NO_ACTIVE_AUDIT") {
+          throw new Error(cancelRes.error?.message || "Failed to cancel active audits before clearing session.");
+        }
         await this.sidecarManager.clearWorkflowSessions();
-      } catch {
-        // Ignore session disposal errors if sidecar is not running
       }
 
       this.auditResults.clear();
       this.workflowAuditGenerations.clear();
+      this.workflowAsOfByApp.clear();
       const cleaned = await this.workspaceManager.clearAll();
 
       return {

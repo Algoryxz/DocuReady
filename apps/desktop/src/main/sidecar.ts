@@ -73,9 +73,14 @@ export class SidecarManager extends EventEmitter {
       resolve: (value: SidecarResponse) => void;
       reject: (reason: Error) => void;
       timeoutTimer: NodeJS.Timeout;
+      markSettled: () => void;
     }
   > = new Map();
-  private activeAuditRequests: Map<string, { reqId: string; jobId: string }> = new Map();
+  private pendingAuditsByReqId: Map<
+    string,
+    { targetId: string; jobId: string; settled: Promise<void> }
+  > = new Map();
+  private activeAuditReqIdsByTarget: Map<string, string[]> = new Map();
   private sidecarScriptPath: string;
   private sidecarBinaryPath: string | null = null;
   private workspaceRoot: string;
@@ -335,6 +340,7 @@ export class SidecarManager extends EventEmitter {
         this.pendingRequests.delete(reqId);
         this.clearActiveAuditByReqId(reqId);
         pending.resolve(data as SidecarResponse);
+        pending.markSettled();
         return;
       }
     } catch {
@@ -342,11 +348,23 @@ export class SidecarManager extends EventEmitter {
     }
   }
 
+  public isRunning(): boolean {
+    return Boolean(this.child && !this.child.killed);
+  }
+
   private clearActiveAuditByReqId(reqId: string): void {
-    for (const [targetId, info] of this.activeAuditRequests.entries()) {
-      if (info.reqId === reqId) {
-        this.activeAuditRequests.delete(targetId);
-        break;
+    const entry = this.pendingAuditsByReqId.get(reqId);
+    if (!entry) {
+      return;
+    }
+    this.pendingAuditsByReqId.delete(reqId);
+    const list = this.activeAuditReqIdsByTarget.get(entry.targetId);
+    if (list) {
+      const next = list.filter((id) => id !== reqId);
+      if (next.length > 0) {
+        this.activeAuditReqIdsByTarget.set(entry.targetId, next);
+      } else {
+        this.activeAuditReqIdsByTarget.delete(entry.targetId);
       }
     }
   }
@@ -360,6 +378,7 @@ export class SidecarManager extends EventEmitter {
     this.pendingRequests.delete(reqId);
     this.clearActiveAuditByReqId(reqId);
     pending.reject(error);
+    pending.markSettled();
     return true;
   }
 
@@ -386,18 +405,29 @@ export class SidecarManager extends EventEmitter {
     };
 
     return new Promise((resolve, reject) => {
+      let markSettled!: () => void;
+      const settled = new Promise<void>((r) => {
+        markSettled = r;
+      });
+
       const timeoutTimer = setTimeout(() => {
         this.pendingRequests.delete(id);
         this.clearActiveAuditByReqId(id);
         reject(new Error(`Sidecar request '${method}' timed out after ${timeoutMs}ms`));
+        markSettled();
       }, timeoutMs);
 
-      this.pendingRequests.set(id, { resolve, reject, timeoutTimer });
+      this.pendingRequests.set(id, { resolve, reject, timeoutTimer, markSettled });
       if (options?.cancelTargetId) {
-        this.activeAuditRequests.set(options.cancelTargetId, {
-          reqId: id,
-          jobId: options.jobId || `job-${options.cancelTargetId}`
+        const targetId = options.cancelTargetId;
+        this.pendingAuditsByReqId.set(id, {
+          targetId,
+          jobId: options.jobId || `job-${targetId}`,
+          settled
         });
+        const existingList = this.activeAuditReqIdsByTarget.get(targetId) || [];
+        existingList.push(id);
+        this.activeAuditReqIdsByTarget.set(targetId, existingList);
       }
 
       try {
@@ -407,6 +437,7 @@ export class SidecarManager extends EventEmitter {
         this.pendingRequests.delete(id);
         this.clearActiveAuditByReqId(id);
         reject(err instanceof Error ? err : new Error(String(err)));
+        markSettled();
       }
     });
   }
@@ -625,6 +656,13 @@ export class SidecarManager extends EventEmitter {
       this.currentAuditJobId = null;
 
       if (!response.ok) {
+        if (response.error?.code === "AUDIT_CANCELLED") {
+          return {
+            jobId,
+            packetId,
+            status: "cancelled"
+          };
+        }
         return {
           jobId,
           packetId,
@@ -679,26 +717,46 @@ export class SidecarManager extends EventEmitter {
   }
 
   public async cancelAudit(packetId: string): Promise<AuditStatusResponse> {
-    const active = this.activeAuditRequests.get(packetId);
-    const activeJobId = active?.jobId || this.currentAuditJobId || `job-${packetId}`;
+    if (packetId === "all") {
+      const activeTargets = Array.from(this.activeAuditReqIdsByTarget.keys());
+      if (activeTargets.length === 0) {
+        return {
+          jobId: "job-all",
+          packetId: "all",
+          status: "failed",
+          error: {
+            code: "NO_ACTIVE_AUDIT",
+            message: "No matching active or queued audit found."
+          }
+        };
+      }
+      for (const target of activeTargets) {
+        await this.cancelAudit(target);
+      }
+      return {
+        jobId: "job-all",
+        packetId: "all",
+        status: "cancelled"
+      };
+    }
+
+    const reqIds = [...(this.activeAuditReqIdsByTarget.get(packetId) || [])];
+    const activeReqId = reqIds[0];
+    const activeInfo = activeReqId ? this.pendingAuditsByReqId.get(activeReqId) : undefined;
+    const activeJobId = activeInfo?.jobId || this.currentAuditJobId || `job-${packetId}`;
     if (this.currentAuditJobId === activeJobId) {
       this.currentAuditJobId = null;
     }
 
-    // Reject ONLY the exact pending request for packetId so unrelated concurrent requests stay intact.
-    if (active) {
-      this.activeAuditRequests.delete(packetId);
-      this.rejectPendingRequest(active.reqId, new Error("Audit was cancelled by user."));
-    }
-
-    // Cooperatively cancel the matching active/queued Python operation without killing the persistent sidecar.
+    // Cooperatively cancel the matching active/queued Python operation without killing the persistent sidecar
+    // and without prematurely rejecting the pending request before Python finishes touching staged files.
     let cooperativeOk = false;
     let noMatchingOperation = false;
     if (this.child && !this.child.killed) {
       try {
         const res = await this.sendRequest(
           "cancel_audit",
-          { target_id: packetId, ...(active?.reqId ? { request_id: active.reqId } : {}) },
+          { target_id: packetId, ...(activeReqId ? { request_id: activeReqId } : {}) },
           3000
         );
         if (res.ok && res.result?.cancelled) {
@@ -711,7 +769,10 @@ export class SidecarManager extends EventEmitter {
       }
     }
 
-    if (!active && noMatchingOperation) {
+    if (noMatchingOperation) {
+      if (activeInfo) {
+        await Promise.race([activeInfo.settled, new Promise((r) => setTimeout(r, 1000))]);
+      }
       return {
         jobId: activeJobId,
         packetId,
@@ -723,7 +784,22 @@ export class SidecarManager extends EventEmitter {
       };
     }
 
-    if (!cooperativeOk && !noMatchingOperation && this.child) {
+    if (cooperativeOk && activeInfo) {
+      const settledInTime = await Promise.race([
+        activeInfo.settled.then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 10000))
+      ]);
+      if (settledInTime) {
+        return {
+          jobId: activeJobId,
+          packetId,
+          status: "cancelled"
+        };
+      }
+      cooperativeOk = false;
+    }
+
+    if (!cooperativeOk && this.child) {
       try {
         await this.sendRequest("shutdown", {}, 1500).catch(() => {});
       } finally {
@@ -733,8 +809,20 @@ export class SidecarManager extends EventEmitter {
           // Ignore kill errors
         }
         this.child = null;
+        if (activeReqId) {
+          this.rejectPendingRequest(activeReqId, new Error("Audit was cancelled via sidecar recovery."));
+        }
         await this.start().catch(() => {});
       }
+      return {
+        jobId: activeJobId,
+        packetId,
+        status: "failed",
+        error: {
+          code: "CANCEL_RECOVERY",
+          message: "Sidecar did not acknowledge terminal cancellation in time and was restarted."
+        }
+      };
     }
 
     return {
