@@ -587,6 +587,16 @@ export class SidecarManager extends EventEmitter {
     return this.validateWorkflowSession(response.result.session);
   }
 
+  public async clearWorkflowSessions(): Promise<void> {
+    if (!this.child || this.child.killed) {
+      return;
+    }
+    const response = await this.sendRequest("workflow_clear_sessions", {}, 5000);
+    if (!response.ok) {
+      throw new Error(response.error?.message || "Failed to clear workflow sessions.");
+    }
+  }
+
   public async executeAudit(
     packetDir: string,
     packetId: string,

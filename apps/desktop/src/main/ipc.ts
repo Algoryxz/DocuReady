@@ -25,6 +25,18 @@ export class IpcHandlerRegistry {
   private devServerUrl?: string;
   private mainWindowName?: string;
   private auditResults: Map<string, AuditStatusResponse> = new Map();
+  private workflowAuditGenerations: Map<string, number> = new Map();
+
+  private bumpWorkflowAuditGeneration(appId: string): number {
+    const next = (this.workflowAuditGenerations.get(appId) ?? 0) + 1;
+    this.workflowAuditGenerations.set(appId, next);
+    this.auditResults.delete(appId);
+    return next;
+  }
+
+  private getWorkflowAuditGeneration(appId: string): number {
+    return this.workflowAuditGenerations.get(appId) ?? 0;
+  }
 
   constructor(
     workspaceManager: WorkspaceManager,
@@ -84,7 +96,7 @@ export class IpcHandlerRegistry {
       if (typeof appId !== "string" || !appId.trim() || typeof schemeId !== "string" || !schemeId.trim()) {
         throw new Error("appId and schemeId are required.");
       }
-      this.auditResults.delete(appId.trim());
+      this.bumpWorkflowAuditGeneration(appId.trim());
       return await this.sidecarManager.selectScheme(appId.trim(), schemeId.trim());
     });
 
@@ -97,7 +109,7 @@ export class IpcHandlerRegistry {
       if (typeof appId !== "string" || !appId.trim() || !Array.isArray(documentIds) || documentIds.length === 0) {
         throw new Error("appId and non-empty documentIds are required.");
       }
-      this.auditResults.delete(appId.trim());
+      this.bumpWorkflowAuditGeneration(appId.trim());
       const staged = await this.workspaceManager.stageWorkflowDocuments(appId.trim(), documentIds);
       try {
         return await this.sidecarManager.addWorkflowDocuments(appId.trim(), staged.stagedPaths);
@@ -120,7 +132,7 @@ export class IpcHandlerRegistry {
       }
       const cleanAppId = appId.trim();
       if (asOf !== undefined) {
-        this.auditResults.delete(cleanAppId);
+        this.bumpWorkflowAuditGeneration(cleanAppId);
       }
       return await this.sidecarManager.validateWorkflowDocuments(cleanAppId, asOf);
     });
@@ -138,20 +150,22 @@ export class IpcHandlerRegistry {
         throw new Error("Valid ISO asOf date (YYYY-MM-DD) is required.");
       }
       const cleanAppId = appId.trim();
-      this.auditResults.delete(cleanAppId);
+      const execGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
       const session = (await this.sidecarManager.executeWorkflowScheme(cleanAppId, asOf)) as {
         audit_result?: unknown;
       };
-      if (session?.audit_result != null) {
-        const validated = assertRedactedAuditResult(session.audit_result);
-        this.auditResults.set(cleanAppId, {
-          jobId: `job-${cleanAppId}`,
-          packetId: cleanAppId,
-          status: "completed",
-          result: validated
-        });
-      } else {
-        this.auditResults.delete(cleanAppId);
+      if (this.getWorkflowAuditGeneration(cleanAppId) === execGeneration) {
+        if (session?.audit_result != null) {
+          const validated = assertRedactedAuditResult(session.audit_result);
+          this.auditResults.set(cleanAppId, {
+            jobId: `job-${cleanAppId}`,
+            packetId: cleanAppId,
+            status: "completed",
+            result: validated
+          });
+        } else {
+          this.auditResults.delete(cleanAppId);
+        }
       }
       return session;
     });
@@ -200,7 +214,7 @@ export class IpcHandlerRegistry {
         cleanSlotId = slotId.trim();
       }
 
-      this.auditResults.delete(cleanAppId);
+      const replaceGeneration = this.bumpWorkflowAuditGeneration(cleanAppId);
       const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
       try {
         const session = (await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
@@ -208,16 +222,18 @@ export class IpcHandlerRegistry {
           slotId: cleanSlotId,
           reaudit: reaudit === undefined ? true : reaudit
         })) as { audit_result?: unknown };
-        if (session?.audit_result != null) {
-          const validated = assertRedactedAuditResult(session.audit_result);
-          this.auditResults.set(cleanAppId, {
-            jobId: `job-${cleanAppId}`,
-            packetId: cleanAppId,
-            status: "completed",
-            result: validated
-          });
-        } else {
-          this.auditResults.delete(cleanAppId);
+        if (this.getWorkflowAuditGeneration(cleanAppId) === replaceGeneration) {
+          if (session?.audit_result != null) {
+            const validated = assertRedactedAuditResult(session.audit_result);
+            this.auditResults.set(cleanAppId, {
+              jobId: `job-${cleanAppId}`,
+              packetId: cleanAppId,
+              status: "completed",
+              result: validated
+            });
+          } else {
+            this.auditResults.delete(cleanAppId);
+          }
         }
         return session;
       } finally {
@@ -534,8 +550,14 @@ export class IpcHandlerRegistry {
       } catch {
         // Ignore cancellation errors on session clear
       }
+      try {
+        await this.sidecarManager.clearWorkflowSessions();
+      } catch {
+        // Ignore session disposal errors if sidecar is not running
+      }
 
       this.auditResults.clear();
+      this.workflowAuditGenerations.clear();
       const cleaned = await this.workspaceManager.clearAll();
 
       return {

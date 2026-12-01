@@ -37,6 +37,8 @@ function getElectronApp(): { getPath(name: string): string } | null {
 export interface StoredDocument {
   id: string;
   name: string;
+  docRef: string;
+  stagedName: string;
   size: number;
   mimeType: SupportedMimeType;
   fileType: SupportedFileType;
@@ -109,13 +111,34 @@ export class WorkspaceManager {
       );
     }
 
+    for (const existing of this.documents.values()) {
+      if (existing.originalPath === resolvedPath) {
+        return {
+          id: existing.id,
+          name: existing.name,
+          docRef: existing.docRef,
+          size: existing.size,
+          mimeType: existing.mimeType,
+          fileType: existing.fileType
+        };
+      }
+    }
+
     const id = `doc-${crypto.randomUUID()}`;
     const sanitizedName = path.basename(resolvedPath).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const docRef = `doc-ref-${crypto.createHash("sha256").update(sanitizedName, "utf-8").digest("hex").slice(0, 12)}`;
+    const hasNameCollision = Array.from(this.documents.values()).some(
+      (d) => d.name.toLowerCase() === sanitizedName.toLowerCase()
+    );
+    const ext = path.extname(sanitizedName);
+    const base = path.basename(sanitizedName, ext);
+    const stagedName = hasNameCollision ? `${base}_${id}${ext}` : sanitizedName;
+    const docRef = `doc-ref-${crypto.createHash("sha256").update(stagedName, "utf-8").digest("hex").slice(0, 12)}`;
 
     const stored: StoredDocument = {
       id,
       name: sanitizedName,
+      docRef,
+      stagedName,
       size: sizeCheck.size,
       mimeType: sigCheck.mimeType,
       fileType: sigCheck.fileType,
@@ -181,7 +204,7 @@ export class WorkspaceManager {
           throw new Error(`File '${doc.name}' has an invalid signature or unsupported format.`);
         }
 
-        let filename = doc.name;
+        let filename = doc.stagedName || doc.name;
         if (seenNames.has(filename.toLowerCase())) {
           const ext = path.extname(doc.name);
           const base = path.basename(doc.name, ext);

@@ -555,6 +555,17 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
             "result": {"session": state.model_dump(mode="json")},
         }
 
+    if method == "workflow_clear_sessions":
+        cleared = 0
+        if "_WORKFLOW_MANAGER" in globals() and _WORKFLOW_MANAGER is not None:
+            cleared = _WORKFLOW_MANAGER.clear_sessions()
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "id": request_id,
+            "ok": True,
+            "result": {"cleared": cleared},
+        }
+
     raise ValueError("Unsupported sidecar method.")
 
 

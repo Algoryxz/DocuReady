@@ -178,10 +178,15 @@ test("A8 E2E Acceptance: full lifecycle, replacement, malformed RPC rejection, a
       schemeId: "generic.demo",
       asOf: "2026-11-13"
     });
-    const inflightAudit = bridge.startAudit(packet2.packetId).catch((err: unknown) => err);
+    const inflightOutcome = bridge.startAudit(packet2.packetId).catch((err: unknown) => err);
     const cancelled = await bridge.cancelAudit(packet2.packetId);
     assert.strictEqual(cancelled.status, "cancelled");
-    await inflightAudit;
+    const settled = await inflightOutcome;
+    if (settled instanceof Error) {
+      assert.match(settled.message, /cancelled/i);
+    } else {
+      assert.strictEqual((settled as { status: string }).status, "cancelled");
+    }
     const healthAfter = await bridge.getEngineHealth();
     assert.strictEqual(healthAfter.ok, true);
   } finally {

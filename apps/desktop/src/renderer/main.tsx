@@ -333,14 +333,31 @@ function App(): React.JSX.Element {
       const validated = await window.docureadyDesktop.validateWorkflowDocuments(appSession.app_id, asOfDate);
       setAppSession(validated);
       setWorkflowStage(validated.stage);
+      setAuditResult(validated.audit_result ?? null);
+      setAuditSourceId(validated.audit_result ? validated.app_id : null);
+      if (!validated.audit_result) {
+        setAuditStatus("idle");
+        setSelectedRuleId(null);
+        setSelectedEvidenceId(null);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
         setAppSession(null);
         setAuditResult(null);
+        setAuditSourceId(null);
         setWorkflowStage("NO_APPLICATION");
       } else {
         setWorkflowStage("RECOVERABLE_ERROR");
+        try {
+          const refreshed = await window.docureadyDesktop.getWorkflowSession(appSession.app_id);
+          setAppSession(refreshed);
+          setWorkflowStage(refreshed.stage);
+          setAuditResult(refreshed.audit_result ?? null);
+          setAuditSourceId(refreshed.audit_result ? refreshed.app_id : null);
+        } catch {
+          // Preserve current error state if refresh fails
+        }
       }
       setErrorMessage(msg);
     }
@@ -478,10 +495,26 @@ function App(): React.JSX.Element {
     const targetId = appSession?.app_id || currentPacket?.packetId || auditSourceId;
     if (!targetId) return;
     try {
-      await window.docureadyDesktop.cancelAudit(targetId);
+      const cancelRes = await window.docureadyDesktop.cancelAudit(targetId);
+      if (cancelRes.status !== "cancelled") {
+        setErrorMessage(cancelRes.error?.message || "Unable to cancel active audit.");
+        return;
+      }
       setAuditStatus("cancelled");
       setProgress(null);
-      setWorkflowStage("READY_FOR_VALIDATION");
+      if (appSession && targetId === appSession.app_id) {
+        try {
+          const refreshed = await window.docureadyDesktop.getWorkflowSession(appSession.app_id);
+          setAppSession(refreshed);
+          setWorkflowStage(refreshed.stage);
+          setAuditResult(refreshed.audit_result ?? null);
+          setAuditSourceId(refreshed.audit_result ? refreshed.app_id : null);
+        } catch {
+          setWorkflowStage("READY_FOR_VALIDATION");
+        }
+      } else {
+        setWorkflowStage("READY_FOR_VALIDATION");
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -509,6 +542,13 @@ function App(): React.JSX.Element {
       await window.docureadyDesktop.clearSession();
       setDocuments([]);
       setCurrentPacket(null);
+      setAppSession(null);
+      setWorkflowStage("NO_APPLICATION");
+      setReplacementTargetDocId("");
+      setReplacementCandidate(null);
+      setReplacementStatus("idle");
+      setReplacementMessage(null);
+      setIsReplacing(false);
       setAuditSourceId(null);
       setAuditStatus("idle");
       setProgress(null);

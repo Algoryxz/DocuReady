@@ -331,17 +331,24 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
   const synthPacketDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
 
   const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-cancel-"));
-  const beforeWfDirs = new Set(
-    (await fs.readdir(os.tmpdir())).filter((n) => n.startsWith("docuready-wf-"))
-  );
+  const testTempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-wf-pytmp-"));
+  const prevTmp = process.env.TMP;
+  const prevTemp = process.env.TEMP;
+  const prevTmpDir = process.env.TMPDIR;
+  process.env.TMP = testTempRoot;
+  process.env.TEMP = testTempRoot;
+  process.env.TMPDIR = testTempRoot;
 
-  const workspaceManager = new WorkspaceManager(tmpWs);
-  await workspaceManager.initialize();
-
-  const sidecarManager = new SidecarManager(tmpWs);
-  await sidecarManager.start();
+  let workspaceManager: WorkspaceManager | null = null;
+  let sidecarManager: SidecarManager | null = null;
 
   try {
+    workspaceManager = new WorkspaceManager(tmpWs);
+    await workspaceManager.initialize();
+
+    sidecarManager = new SidecarManager(tmpWs);
+    await sidecarManager.start();
+
     const files = (await fs.readdir(synthPacketDir)).filter((f) => f.endsWith(".pdf")).sort();
     const docIds: string[] = [];
     for (const f of files) {
@@ -353,6 +360,10 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
       app_id: string;
     };
     const appId = started.app_id;
+
+    // Verify Python's managed workspace was created inside our isolated testTempRoot
+    const createdDirs = (await fs.readdir(testTempRoot)).filter((n) => n.startsWith("docuready-wf-"));
+    assert.strictEqual(createdDirs.length, 1);
 
     const staged = await workspaceManager.stageWorkflowDocuments(appId, docIds);
     try {
@@ -375,19 +386,22 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
       await repStaged.cleanup();
     }
 
-    // Launch workflow execution and cancel mid-flight
+    // Launch workflow execution and cancel mid-flight; verify worker stopped without killing sidecar
     const execOutcome = sidecarManager
       .executeWorkflowScheme(appId, "2026-11-16")
-      .then(() => null)
-      .catch((err: unknown) => err);
-    await new Promise((r) => setTimeout(r, 50));
+      .then((res) => ({ kind: "resolved" as const, res }))
+      .catch((err: unknown) => ({ kind: "rejected" as const, err }));
     const cancelRes = await sidecarManager.cancelAudit(appId);
     assert.strictEqual(cancelRes.status, "cancelled");
     assert.strictEqual(cancelRes.packetId, appId);
 
-    const execErr = await execOutcome;
-    assert.ok(execErr instanceof Error);
-    assert.match(execErr.message, /cancelled/i);
+    const settled = await execOutcome;
+    assert.strictEqual(settled.kind, "rejected");
+    assert.ok(settled.err instanceof Error);
+    assert.match(settled.err.message, /cancelled/i);
+
+    const healthAfterCancel = await sidecarManager.getHealth();
+    assert.strictEqual(healthAfterCancel.ok, true);
 
     // Same session and replacement history must still be intact in persistent sidecar,
     // and the cancelled execution must not have committed an audit_result.
@@ -412,17 +426,25 @@ test("Workflow Cancellation preserves in-memory session, document history, and c
     assert.strictEqual(reExecuted.app_id, appId);
     assert.ok(reExecuted.audit_result);
     assert.strictEqual(reExecuted.audit_result.packet_id, appId);
-  } finally {
-    await sidecarManager.shutdown();
-    await workspaceManager.clearAll();
-    await fs.rm(tmpWs, { recursive: true, force: true });
-  }
 
-  // Verify no abandoned docuready-wf-* temp directories remain after shutdown
-  const afterWfDirs = (await fs.readdir(os.tmpdir())).filter(
-    (n) => n.startsWith("docuready-wf-") && !beforeWfDirs.has(n)
-  );
-  assert.deepStrictEqual(afterWfDirs, []);
+    await sidecarManager.shutdown();
+    sidecarManager = null;
+
+    // Verify no abandoned docuready-wf-* temp directories remain inside testTempRoot after shutdown
+    const afterWfDirs = (await fs.readdir(testTempRoot)).filter((n) => n.startsWith("docuready-wf-"));
+    assert.deepStrictEqual(afterWfDirs, []);
+  } finally {
+    if (prevTmp === undefined) delete process.env.TMP;
+    else process.env.TMP = prevTmp;
+    if (prevTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = prevTemp;
+    if (prevTmpDir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = prevTmpDir;
+    await sidecarManager?.shutdown().catch(() => {});
+    await workspaceManager?.clearAll().catch(() => {});
+    await fs.rm(tmpWs, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(testTempRoot, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 test("A1 + A6: Cancelling applicant A leaves applicant B pending request and session intact", async () => {

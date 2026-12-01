@@ -347,6 +347,15 @@ class ApplicantWorkflowManager:
             shutil.rmtree(self.base_workspace)
         return True
 
+    def clear_sessions(self) -> int:
+        """Dispose all in-memory applicant sessions and remove their per-session workspaces."""
+        count = len(self._sessions)
+        for rec in list(self._sessions.values()):
+            if rec.workspace_dir.exists():
+                shutil.rmtree(rec.workspace_dir, ignore_errors=True)
+        self._sessions.clear()
+        return count
+
     def _require_session(self, app_id: str) -> _SessionRecord:
         if not isinstance(app_id, str) or app_id not in self._sessions:
             raise KeyError(f"Application session '{app_id}' not found.")
