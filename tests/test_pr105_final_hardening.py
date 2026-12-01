@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -25,6 +26,9 @@ from docuready.rules.loader import load_pack
 from docuready.workflow import ApplicantWorkflowManager, WorkflowStage
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 def _make_pdf(path: Path, text: str) -> Path:
     doc = pymupdf.open()
     page = doc.new_page()
@@ -35,7 +39,121 @@ def _make_pdf(path: Path, text: str) -> Path:
 
 
 def _sidecar_cmd() -> list[str]:
-    return [sys.executable, str(Path(__file__).resolve().parents[1] / "sidecar" / "docuready_sidecar.py"), "--stdio"]
+    return [sys.executable, str(REPO_ROOT / "sidecar" / "docuready_sidecar.py"), "--stdio"]
+
+
+class _BoundedSidecarClient:
+    """Cross-platform subprocess JSON-lines client with non-blocking bounded reads and guaranteed reap."""
+
+    def __init__(self, cmd: list[str], env: dict[str, str] | None = None) -> None:
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        assert self.proc.stdin and self.proc.stdout and self.proc.stderr
+        self._stdout_q: queue.Queue[bytes | None] = queue.Queue()
+        self._stderr_chunks: list[bytes] = []
+        self._stderr_lock = threading.Lock()
+        self._stdout_thread = threading.Thread(target=self._pump_stdout, daemon=True)
+        self._stderr_thread = threading.Thread(target=self._pump_stderr, daemon=True)
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+
+    def _pump_stdout(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            while True:
+                line = self.proc.stdout.readline()
+                if not line:
+                    break
+                self._stdout_q.put(line)
+        finally:
+            self._stdout_q.put(None)
+
+    def _pump_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        while True:
+            chunk = self.proc.stderr.readline()
+            if not chunk:
+                break
+            with self._stderr_lock:
+                self._stderr_chunks.append(chunk)
+
+    def stderr_text(self) -> str:
+        with self._stderr_lock:
+            return b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+
+    def send(self, payload: dict[str, object]) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(payload).encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+
+    def read_frame(self, timeout: float = 10.0) -> dict:
+        try:
+            raw = self._stdout_q.get(timeout=timeout)
+        except queue.Empty as exc:
+            alive = self.proc.poll() is None
+            raise TimeoutError(
+                f"Timed out after {timeout:.2f}s waiting for sidecar stdout "
+                f"(alive={alive}, returncode={self.proc.returncode}); stderr={self.stderr_text()!r}"
+            ) from exc
+        if raw is None:
+            raise EOFError(
+                f"Sidecar closed stdout before replying (returncode={self.proc.poll()}); "
+                f"stderr={self.stderr_text()!r}"
+            )
+        return json.loads(raw.decode("utf-8"))
+
+    def read_until_ids(self, expected_ids: set[str], timeout: float = 15.0) -> dict[str, dict]:
+        responses: dict[str, dict] = {}
+        deadline = time.monotonic() + timeout
+        while len(responses) < len(expected_ids):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Timed out waiting for response ids {sorted(expected_ids - set(responses))}; "
+                    f"received={sorted(responses)}; stderr={self.stderr_text()!r}"
+                )
+            msg = self.read_frame(timeout=remaining)
+            msg_id = msg.get("id")
+            if isinstance(msg_id, str) and msg_id in expected_ids:
+                responses[msg_id] = msg
+        return responses
+
+    def wait_exit(self, timeout: float = 5.0) -> int:
+        return self.proc.wait(timeout=timeout)
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin and not self.proc.stdin.closed:
+                try:
+                    self.proc.stdin.close()
+                except OSError:
+                    pass
+            if self.proc.poll() is None:
+                try:
+                    self.proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5.0)
+        finally:
+            for stream in (self.proc.stdout, self.proc.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            self._stdout_thread.join(timeout=1.0)
+            self._stderr_thread.join(timeout=1.0)
+
+    def __enter__(self) -> "_BoundedSidecarClient":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
 
 
 # ---------------------------------------------------------------------------
@@ -86,104 +204,151 @@ def test_sidecar_cancel_target_binding_and_edge_cases() -> None:
 
 def test_sidecar_queued_cancellation_and_shutdown_matrix(tmp_path: Path) -> None:
     # 1. Invalid protocol shutdown followed by valid health, then normal idle shutdown
-    p = subprocess.Popen(
-        _sidecar_cmd(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert p.stdin and p.stdout
-    try:
-        p.stdin.write(b'{"protocol":99,"id":"bad-sd","method":"shutdown","params":{}}\n')
-        p.stdin.flush()
-        r_bad = json.loads(p.stdout.readline().decode("utf-8"))
+    with _BoundedSidecarClient(_sidecar_cmd()) as client:
+        client.send({"protocol": 99, "id": "bad-sd", "method": "shutdown", "params": {}})
+        r_bad = client.read_frame(timeout=10)
         assert r_bad["ok"] is False
         assert r_bad["error"]["code"] == "INVALID_PROTOCOL_VERSION"
 
-        p.stdin.write(b'{"protocol":1,"id":"h1","method":"health","params":{}}\n')
-        p.stdin.flush()
-        r_h = json.loads(p.stdout.readline().decode("utf-8"))
+        client.send({"protocol": 1, "id": "h1", "method": "health", "params": {}})
+        r_h = client.read_frame(timeout=10)
         assert r_h["ok"] is True
 
-        p.stdin.write(b'{"protocol":1,"id":"sd1","method":"shutdown","params":{}}\n')
-        p.stdin.flush()
-        r_sd = json.loads(p.stdout.readline().decode("utf-8"))
+        client.send({"protocol": 1, "id": "sd1", "method": "shutdown", "params": {}})
+        r_sd = client.read_frame(timeout=10)
         assert r_sd["ok"] is True
         assert r_sd["result"]["status"] == "shutting_down"
-        assert p.wait(timeout=5) == 0
-    finally:
-        if p.poll() is None:
-            p.kill()
+        assert client.wait_exit(timeout=5) == 0
 
-    # 2. Queued cancellation: start A, immediately queue B & cancel B -> B returns AUDIT_CANCELLED
+    # 2. Deterministic queued cancellation:
+    #    1) Audit A enters worker and blocks at checkpoint -> 2) Queue B & cancel B ->
+    #    3) Receive cancel ack -> 4) Release A -> 5) Prove B never ran, sidecar stays alive & session retrievable.
     pkt_dir = tmp_path / "pkt"
     pkt_dir.mkdir()
-    for idx in range(4):
-        _make_pdf(
-            pkt_dir / f"application_form_{idx}.pdf",
-            "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
-        )
+    _make_pdf(
+        pkt_dir / "application_form.pdf",
+        "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
+    )
+    entered_flag = tmp_path / "a_entered.flag"
+    release_flag = tmp_path / "a_release.flag"
+    b_executed_flag = tmp_path / "b_executed.flag"
+
+    checkpoint_harness = (
+        "import pathlib, sys, time\n"
+        f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
+        "from docuready.pipeline import AuditPipeline\n"
+        "import sidecar.docuready_sidecar as sc\n"
+        f"entered = pathlib.Path({str(entered_flag)!r})\n"
+        f"release = pathlib.Path({str(release_flag)!r})\n"
+        f"b_exec = pathlib.Path({str(b_executed_flag)!r})\n"
+        "_orig = AuditPipeline.load_and_audit_packet\n"
+        "def _wrapped(self, packet_dir, packet_id=None, *args, **kwargs):\n"
+        "    if packet_id == 'pkt-a':\n"
+        "        entered.write_text('entered', encoding='utf-8')\n"
+        "        deadline = time.monotonic() + 10.0\n"
+        "        while not release.exists() and time.monotonic() < deadline:\n"
+        "            time.sleep(0.01)\n"
+        "    elif packet_id == 'pkt-b':\n"
+        "        b_exec.write_text('executed', encoding='utf-8')\n"
+        "    return _orig(self, packet_dir, packet_id=packet_id, *args, **kwargs)\n"
+        "AuditPipeline.load_and_audit_packet = _wrapped\n"
+        "sys.argv = ['docuready_sidecar.py', '--stdio']\n"
+        "raise SystemExit(sc.main())\n"
+    )
     sub_env = {
         **os.environ,
         "DOCUREADY_WORKSPACE_ROOT": str(tmp_path),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "PYTHONPATH": str(REPO_ROOT / "src"),
     }
-    p2 = subprocess.Popen(
-        _sidecar_cmd(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=sub_env,
-    )
-    assert p2.stdin and p2.stdout
-    try:
-        batch = (
-            json.dumps({
-                "protocol": 1,
-                "id": "a1",
-                "method": "audit_packet",
-                "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-a", "as_of": "2026-11-16"},
-            }).encode("utf-8") + b"\n"
-            + json.dumps({
-                "protocol": 1,
-                "id": "b1",
-                "method": "audit_packet",
-                "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-b", "as_of": "2026-11-16"},
-            }).encode("utf-8") + b"\n"
-            + json.dumps({
-                "protocol": 1,
-                "id": "cb1",
-                "method": "cancel_audit",
-                "params": {"target_id": "pkt-b", "request_id": "b1"},
-            }).encode("utf-8") + b"\n"
-        )
-        p2.stdin.write(batch)
-        p2.stdin.flush()
+    with _BoundedSidecarClient([sys.executable, "-c", checkpoint_harness], env=sub_env) as client:
+        # 1. Start Audit A and wait deterministically for worker checkpoint entry
+        client.send({
+            "protocol": 1,
+            "id": "a1",
+            "method": "audit_packet",
+            "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-a", "as_of": "2026-11-16"},
+        })
+        wait_deadline = time.monotonic() + 10.0
+        while not entered_flag.exists() and time.monotonic() < wait_deadline:
+            assert client.proc.poll() is None, f"Sidecar exited early: {client.stderr_text()}"
+            time.sleep(0.01)
+        assert entered_flag.exists(), f"Audit A never reached worker checkpoint; stderr={client.stderr_text()!r}"
 
-        responses: dict[str, dict] = {}
-        deadline = time.time() + 15
-        while len(responses) < 3 and time.time() < deadline:
-            raw = p2.stdout.readline()
-            if not raw:
-                break
-            msg = json.loads(raw.decode("utf-8"))
-            if "id" in msg:
-                responses[msg["id"]] = msg
+        # 2. Queue Audit B while worker is blocked on A, then cancel B
+        client.send({
+            "protocol": 1,
+            "id": "b1",
+            "method": "audit_packet",
+            "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-b", "as_of": "2026-11-16"},
+        })
+        client.send({
+            "protocol": 1,
+            "id": "cb1",
+            "method": "cancel_audit",
+            "params": {"target_id": "pkt-b", "request_id": "b1"},
+        })
 
-        assert responses["cb1"]["ok"] is True
-        assert responses["b1"]["ok"] is False
-        assert responses["b1"]["error"]["code"] == "AUDIT_CANCELLED"
-        assert responses["a1"]["ok"] is True
+        # 3. Cancellation ack must arrive BEFORE A is released
+        ack = client.read_until_ids({"cb1"}, timeout=5.0)
+        assert ack["cb1"]["ok"] is True
+        assert ack["cb1"]["result"]["cancelled"] is True
 
-        # Shutdown while idle and check EOF handling
-        p2.stdin.write(b'{"protocol":1,"id":"sd2","method":"shutdown","params":{}}\n')
-        p2.stdin.flush()
-        r_sd2 = json.loads(p2.stdout.readline().decode("utf-8"))
+        # 4. Release Audit A and verify A completes while B is cancelled without executing
+        release_flag.write_text("release", encoding="utf-8")
+        outcomes = client.read_until_ids({"a1", "b1"}, timeout=15.0)
+        assert outcomes["a1"]["ok"] is True
+        assert outcomes["b1"]["ok"] is False
+        assert outcomes["b1"]["error"]["code"] == "AUDIT_CANCELLED"
+        assert not b_executed_flag.exists(), "Queued Audit B executed despite pre-execution cancellation"
+
+        # 5. Persistent sidecar remains alive and workflow session remains retrievable
+        client.send({"protocol": 1, "id": "h-alive", "method": "health", "params": {}})
+        assert client.read_until_ids({"h-alive"}, timeout=5.0)["h-alive"]["ok"] is True
+
+        client.send({
+            "protocol": 1,
+            "id": "ws-start",
+            "method": "workflow_start",
+            "params": {"scheme_id": "generic.demo"},
+        })
+        ws_res = client.read_until_ids({"ws-start"}, timeout=5.0)["ws-start"]
+        assert ws_res["ok"] is True
+        app_id = ws_res["result"]["session"]["app_id"]
+
+        client.send({
+            "protocol": 1,
+            "id": "ws-get",
+            "method": "workflow_get_session",
+            "params": {"app_id": app_id},
+        })
+        ws_get = client.read_until_ids({"ws-get"}, timeout=5.0)["ws-get"]
+        assert ws_get["ok"] is True
+        assert ws_get["result"]["session"]["app_id"] == app_id
+
+        # 6. Orderly shutdown
+        client.send({"protocol": 1, "id": "sd2", "method": "shutdown", "params": {}})
+        r_sd2 = client.read_until_ids({"sd2"}, timeout=5.0)["sd2"]
         assert r_sd2["ok"] is True
-        assert p2.wait(timeout=5) == 0
-    finally:
-        if p2.poll() is None:
-            p2.kill()
+        assert client.wait_exit(timeout=5) == 0
+
+
+def test_bounded_sidecar_client_times_out_and_reaps_silent_child() -> None:
+    silent_script = (
+        "import sys, time\n"
+        "sys.stderr.write('silent-child-diag\\n')\n"
+        "sys.stderr.flush()\n"
+        "time.sleep(30)\n"
+    )
+    t0 = time.monotonic()
+    with _BoundedSidecarClient([sys.executable, "-c", silent_script]) as client:
+        proc = client.proc
+        with pytest.raises(TimeoutError) as exc_info:
+            client.read_frame(timeout=0.4)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 3.0
+        assert "silent-child-diag" in str(exc_info.value)
+    assert proc.poll() is not None
 
 
 def test_sidecar_shutdown_survives_cleanup_permission_error(capsys: pytest.CaptureFixture[str]) -> None:
@@ -205,19 +370,27 @@ def test_sidecar_shutdown_survives_cleanup_permission_error(capsys: pytest.Captu
 
 
 def test_sidecar_eof_while_idle_and_during_active_work(tmp_path: Path) -> None:
-    # EOF while idle
+    # EOF while idle: pass frame via communicate(input=...) so Python 3.11-3.14 never flushes a closed stdin
     p_idle = subprocess.Popen(
         _sidecar_cmd(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    assert p_idle.stdin
-    p_idle.stdin.write(b'{"protocol":1,"id":"h-eof","method":"health","params":{}}\n')
-    p_idle.stdin.close()
-    assert p_idle.wait(timeout=10) == 0
+    try:
+        out_idle, err_idle = p_idle.communicate(
+            input=b'{"protocol":1,"id":"h-eof","method":"health","params":{}}\n',
+            timeout=10,
+        )
+        assert p_idle.returncode == 0, f"Idle EOF exited {p_idle.returncode}: {err_idle.decode('utf-8', errors='replace')}"
+        r_idle = json.loads(out_idle.decode("utf-8").splitlines()[0])
+        assert r_idle["ok"] is True
+    finally:
+        if p_idle.poll() is None:
+            p_idle.kill()
+            p_idle.wait(timeout=5)
 
-    # EOF during active work (audit_packet followed by immediate stdin close)
+    # EOF during active work (audit_packet followed by immediate stdin EOF via communicate)
     pkt_dir = tmp_path / "pkt_eof"
     pkt_dir.mkdir()
     _make_pdf(pkt_dir / "application_form.pdf", "Applicant Full Name: Priya Nair")
@@ -229,21 +402,29 @@ def test_sidecar_eof_while_idle_and_during_active_work(tmp_path: Path) -> None:
         env={
             **os.environ,
             "DOCUREADY_WORKSPACE_ROOT": str(tmp_path),
-            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "PYTHONPATH": str(REPO_ROOT / "src"),
         },
     )
-    assert p_act.stdin
-    p_act.stdin.write(
-        json.dumps({
-            "protocol": 1,
-            "id": "eof-act",
-            "method": "audit_packet",
-            "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-eof", "as_of": "2026-11-16"},
-        }).encode("utf-8") + b"\n"
-    )
-    p_act.stdin.close()
-    p_act.communicate(timeout=15)
-    assert p_act.returncode == 0
+    try:
+        frame = (
+            json.dumps({
+                "protocol": 1,
+                "id": "eof-act",
+                "method": "audit_packet",
+                "params": {"packet_dir": str(pkt_dir), "packet_id": "pkt-eof", "as_of": "2026-11-16"},
+            }).encode("utf-8")
+            + b"\n"
+        )
+        out_act, err_act = p_act.communicate(input=frame, timeout=15)
+        assert p_act.returncode == 0, f"Active EOF exited {p_act.returncode}: {err_act.decode('utf-8', errors='replace')}"
+        frames = [json.loads(line) for line in out_act.decode("utf-8").splitlines() if line.strip()]
+        r_act = next((m for m in frames if m.get("id") == "eof-act"), None)
+        assert r_act is not None, f"Missing response for eof-act in stdout frames: {frames!r}"
+        assert r_act["ok"] is True
+    finally:
+        if p_act.poll() is None:
+            p_act.kill()
+            p_act.wait(timeout=5)
 
 
 # ---------------------------------------------------------------------------
@@ -347,11 +528,15 @@ def test_workflow_cancellation_preserves_date_error_and_replacement_reaudit(tmp_
 # ---------------------------------------------------------------------------
 
 
-def test_generic_demo_pack_and_bundled_pack_are_identical_and_mrk01_consistent() -> None:
-    repo_dir = Path("packs/generic.demo")
-    bundled_dir = Path("src/docuready/_bundled_packs/generic.demo")
+def test_generic_demo_pack_and_bundled_pack_are_identical_and_mrk01_consistent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    repo_dir = REPO_ROOT / "packs" / "generic.demo"
+    bundled_dir = REPO_ROOT / "src" / "docuready" / "_bundled_packs" / "generic.demo"
     repo_files = {p.relative_to(repo_dir).as_posix(): p.read_bytes() for p in repo_dir.rglob("*") if p.is_file()}
     bundled_files = {p.relative_to(bundled_dir).as_posix(): p.read_bytes() for p in bundled_dir.rglob("*") if p.is_file()}
+    assert repo_files
     assert repo_files == bundled_files
 
     pack, sources = load_pack(repo_dir)
@@ -410,7 +595,7 @@ def test_replace_document_and_reaudit_preserves_duplicate_slots_across_new_packe
         "Applicant Full Name: Priya Nair\nDate of Birth (DOB): 01/01/2000\nDeclared Annual Family Income: 95000",
     )
 
-    pipeline = AuditPipeline(pack_dir="packs/odisha.subhadra", as_of=date(2024, 10, 1))
+    pipeline = AuditPipeline(pack_dir=str(REPO_ROOT / "packs" / "odisha.subhadra"), as_of=date(2024, 10, 1))
     _, docs = pipeline.load_and_audit_packet(pkt, packet_id="ORIG_PKT", as_of=date(2024, 10, 1))
     # Call with default packet_id="REPLACED_PACKET" without explicit duplicate_slots
     reaudit_res, _ = pipeline.replace_document_and_reaudit(
