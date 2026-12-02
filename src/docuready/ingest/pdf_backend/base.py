@@ -7,9 +7,41 @@ allowing DocuReady to decouple document processing from specific underlying rend
 from __future__ import annotations
 
 import abc
+import math
 from typing import Iterator, List, Optional, Tuple
 
 import PIL.Image
+
+MAX_RENDER_PIXELS = 4_000_000
+
+
+def compute_safe_render_scale(
+    width_pt: float,
+    height_pt: float,
+    dpi: int = 200,
+    max_pixels: Optional[int] = MAX_RENDER_PIXELS,
+) -> float:
+    """Compute a uniform render scale (px/pt) bounded by max_pixels before bitmap allocation."""
+    if not (math.isfinite(width_pt) and math.isfinite(height_pt)) or width_pt <= 0.0 or height_pt <= 0.0:
+        raise ValueError(f"Invalid or non-finite page dimensions: ({width_pt}, {height_pt})")
+    if not math.isfinite(dpi) or dpi <= 0:
+        raise ValueError(f"Invalid render DPI: {dpi}")
+
+    req_scale = float(dpi) / 72.0
+    if max_pixels is None:
+        return req_scale
+    if max_pixels <= 0:
+        raise ValueError(f"Invalid max_pixels budget: {max_pixels}")
+
+    base_area = float(width_pt) * float(height_pt)
+    if not math.isfinite(base_area) or base_area <= 0.0:
+        raise ValueError(f"Page area exceeds finite bounds: ({width_pt}, {height_pt})")
+
+    max_scale = math.sqrt(float(max_pixels) / base_area)
+    safe_scale = min(req_scale, max_scale)
+    if not math.isfinite(safe_scale) or safe_scale <= 0.0:
+        raise ValueError(f"Computed render scale is not positive/finite: {safe_scale}")
+    return safe_scale
 
 
 class PDFPageBackend(abc.ABC):
@@ -58,8 +90,8 @@ class PDFPageBackend(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def render_to_image(self, dpi: int = 200) -> PIL.Image.Image:
-        """Render the page to a PIL RGB image at the specified resolution (DPI)."""
+    def render_to_image(self, dpi: int = 200, max_pixels: Optional[int] = MAX_RENDER_PIXELS) -> PIL.Image.Image:
+        """Render the page to a PIL RGB image at the specified DPI, bounded by max_pixels."""
         raise NotImplementedError
 
 
