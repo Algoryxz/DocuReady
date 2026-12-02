@@ -19,6 +19,12 @@ from docuready.rules.engine import PackExecutionEngine
 from docuready.rules.loader import PackLoadError
 from docuready.rules.validator import DocuReadyValidator, SchemeConfig
 from docuready.report.redact import get_safe_logger
+from docuready.evidence.duplicate_detector import (
+    DuplicateReport,
+    analyze_packet_duplicates,
+    build_duplicate_findings,
+)
+from docuready.evidence.graph import EvidenceGraph, build_evidence_graph
 
 Tuple_Audit = Tuple[AuditResult, Dict[DocumentType, ExtractedDocument]]
 logger = get_safe_logger("docuready.pipeline")
@@ -97,6 +103,8 @@ class AuditPipeline:
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
         self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
+        self.last_duplicate_report: Optional[DuplicateReport] = None
+        self.last_evidence_graph: Optional[EvidenceGraph] = None
 
         if use_legacy_validator or scheme_config is not None:
             if not use_legacy_validator and scheme_config is not None:
@@ -161,6 +169,7 @@ class AuditPipeline:
         }
 
         extracted_docs: Dict[DocumentType, ExtractedDocument] = {}
+        all_ingested_docs: List[ExtractedDocument] = []
         slot_files: Dict[DocumentType, List[str]] = {}
 
         if os.path.exists(packet_dir):
@@ -175,6 +184,7 @@ class AuditPipeline:
                     extracted = self.extractor.extract_document(
                         file_path, expected_type=expected_type, ocr_langs=slot_langs
                     )
+                    all_ingested_docs.append(extracted)
                     target_slot = expected_type or extracted.doc_type
                     slot_files.setdefault(target_slot, []).append(file_name)
                     if target_slot not in extracted_docs:
@@ -203,6 +213,13 @@ class AuditPipeline:
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
 
+        self._attach_evidence_intelligence(
+            audit_result,
+            extracted_docs,
+            all_ingested_docs or list(extracted_docs.values()),
+            run_id=f"{pid}:run",
+        )
+
         audited_docs = self._record_duplicate_slots(pid, extracted_docs, duplicate_slots)
 
         t1 = time.perf_counter()
@@ -215,6 +232,28 @@ class AuditPipeline:
         )
 
         return audit_result, audited_docs
+
+    def _attach_evidence_intelligence(
+        self,
+        audit_result: AuditResult,
+        extracted_docs: Dict[DocumentType, ExtractedDocument],
+        ingested_docs: List[ExtractedDocument],
+        run_id: str,
+    ) -> None:
+        """Run B4 ephemeral duplicate detection and B6 evidence graph construction."""
+        dup_report = analyze_packet_duplicates(ingested_docs)
+        if self.execution_mode != "legacy":
+            dup_findings = build_duplicate_findings(dup_report)
+            if dup_findings:
+                audit_result.findings.extend(dup_findings)
+                audit_result.derive_readiness_from_findings()
+        self.last_duplicate_report = dup_report
+        self.last_evidence_graph = build_evidence_graph(
+            audit_result,
+            extracted_docs,
+            duplicate_report=dup_report,
+            run_id=run_id,
+        )
 
     def _record_duplicate_slots(
         self,
@@ -306,6 +345,13 @@ class AuditPipeline:
 
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
+
+        self._attach_evidence_intelligence(
+            audit_result,
+            new_docs,
+            list(new_docs.values()),
+            run_id=f"{packet_id}:run",
+        )
 
         audited_docs = self._record_duplicate_slots(packet_id, new_docs, effective_duplicates)
 
