@@ -28,11 +28,11 @@ from docuready.domain.models import (
     Severity,
 )
 from docuready.ingest.extractor import MAX_PDF_PAGES
+from docuready.ingest.pdf_backend.base import MAX_RENDER_PIXELS
 
 MAX_DUPLICATE_DOCS = 25
 MAX_TOTAL_PAGE_HASHES = 250
 MAX_DUPLICATE_MATCHES = 500
-MAX_RENDER_PIXELS = 4_000_000
 _HASH_CHUNK_SIZE = 65536
 
 
@@ -108,6 +108,7 @@ class DuplicateReport:
     binary_tokens: Dict[str, str] = field(default_factory=dict)
     page_tokens: Dict[str, List[str]] = field(default_factory=dict)
     doc_uids: Dict[int, str] = field(default_factory=dict, repr=False)
+    skipped_unavailable_files: int = 0
 
     @property
     def duplicate_count(self) -> int:
@@ -117,6 +118,7 @@ class DuplicateReport:
         return {
             "duplicate_count": self.duplicate_count,
             "template_distinction_count": sum(1 for m in self.matches if not m.is_duplicate),
+            "skipped_unavailable_files": self.skipped_unavailable_files,
             "matches": [m.to_dict() for m in self.matches],
         }
 
@@ -196,7 +198,9 @@ def analyze_packet_duplicates(
                 report.binary_tokens[file_name] = tok
                 by_bin_token.setdefault(tok, []).append(doc)
             except OSError:
-                pass
+                report.skipped_unavailable_files += 1
+        elif doc.file_path:
+            report.skipped_unavailable_files += 1
         if not content_digest:
             norm_text = re.sub(r"\s+", " ", (doc.raw_text or "").strip().lower())[:4000]
             content_digest = hashlib.sha256(
@@ -269,7 +273,7 @@ def analyze_packet_duplicates(
                     if enable_visual and len(page_dhashes) < MAX_TOTAL_PAGE_HASHES:
                         img = None
                         try:
-                            img = page.render_to_image(dpi=36)
+                            img = page.render_to_image(dpi=36, max_pixels=MAX_RENDER_PIXELS)
                             if img.width * img.height > MAX_RENDER_PIXELS:
                                 img.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
                             base_h = _dhash_64(img)

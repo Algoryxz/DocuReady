@@ -103,6 +103,23 @@
 - Complete Python suite (`pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`): **1,120 passed, 0 failed, 0 skipped, 1 warning in 250.85s**
 - `tests/golden/legacy_v0/GOLDEN_BASELINE.json` SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged)
 
+### 6.2 Final Outstanding Review Findings (`9cc0157`)
+
+| Finding | Classification | Remediation & Verification |
+|---|---|---|
+| `duplicate_detector.py:274` + PDF backends (Pre-allocation pixel budget) | **Valid (Major)** | Added `compute_safe_render_scale()` (`MAX_RENDER_PIXELS = 4_000_000`) in `pdf_backend/base.py`; enforced pre-allocation scale in `PyMuPDFPageBackend.render_to_image()` and `PdfiumPageBackend.render_to_image()` without raising DPI above requested; rejects invalid/non-finite dimensions with `ValueError`. |
+| `audit_history.py:257` (Missing predecessor slot) | **Valid (Minor)** | Absent predecessor slots now set `old_doc_id = None` and `replaces = None` instead of synthesizing a fake predecessor ID; existing slots preserve their actual `doc_id`. |
+| `pipeline.py:452` (Replacement-first ordering) | **Valid (Minor)** | `replace_document_and_reaudit()` always omits `norm_replaced`, promotes `norm_replacement` once regardless of iteration order, and preserves unrelated uploads. |
+| `pipeline.py:459` (Duplicate-slot bookkeeping) | **Valid (Minor)** | When `replacement_name` is already in `duplicate_slots[doc_type]`, removes `replaced_name` instead of renaming it to `replacement_name` and drops singletons, preventing false `RULE-SLOT-DUP`. |
+| `graph.py:171` (Fallback UID namespace) | **Valid (Minor)** | Unmapped documents receive `doc-extra-{seq:03d}` (disjoint from `doc-{idx:03d}`), preventing collisions with absent report UIDs. |
+| Arch Minor #2 (Streamlit coverage degradation) | **Confirmed / Mitigated** | Added `DuplicateReport.skipped_unavailable_files` (exposed in `to_summary_dict()`) so callers can observe when unavailable/basename-only files bypass binary/PDF checks. |
+| Arch Minor #1 & Trivial #1–#2 (Second PDF pass, cache count bound, in-memory history atomicity) | **Dispositioned** | Pre-allocation pixel cap bounds render memory; `_MAX_CACHED_PACKETS = 16` + `clear_packet_cache()` + `legacy` skip bound instance cache; `threading.RLock` + `ACTIVE` parent check + pre-built snapshots keep in-memory history consistent. |
+
+**Final Qualification after Third Remediation:**
+- Focused tests (`tests/test_b4_b6_b7_salvage.py`, `tests/test_golden_baseline.py`, `tests/test_pdf_backend.py`): **28 passed, 1 warning in 3.92s**
+- Complete Python suite (`pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`): **1,122 passed, 0 failed, 0 skipped, 1 warning in 244.96s (0:04:04)**
+- `tests/golden/legacy_v0/GOLDEN_BASELINE.json` SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged)
+
 ---
 
 ## 7. PR #103 Disposition

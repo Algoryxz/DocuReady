@@ -314,6 +314,7 @@ def test_second_pass_hardening_regressions(tmp_path: Path, monkeypatch: pytest.M
     bare_rep = analyze_packet_duplicates([stale_doc, other_doc], enable_visual=False)
     assert "income_cert.pdf" not in bare_rep.binary_tokens
     assert "caste_extra.pdf" in bare_rep.binary_tokens
+    assert bare_rep.skipped_unavailable_files == 1
 
     # 4. AuditHistoryStore rejects missing parent or missing slot and isolates doc mutations
     store = AuditHistoryStore()
@@ -330,3 +331,132 @@ def test_second_pass_hardening_regressions(tmp_path: Path, monkeypatch: pytest.M
     pipeline.clear_packet_cache()
     assert pipeline._last_ingested_docs == {}
     assert pipeline.last_evidence_bundle is None
+
+
+def test_pdf_backends_preallocation_pixel_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import math
+    from types import SimpleNamespace
+    import PIL.Image
+    from docuready.ingest.pdf_backend.base import MAX_RENDER_PIXELS, compute_safe_render_scale
+    from docuready.ingest.pdf_backend.pymupdf_backend import PyMuPDFPageBackend
+    from docuready.ingest.pdf_backend.pdfium_backend import PdfiumPageBackend
+
+    # Ordinary A4 page preserves requested DPI scale exactly
+    assert math.isclose(compute_safe_render_scale(595.0, 842.0, dpi=36), 0.5, rel_tol=1e-9)
+    assert math.isclose(compute_safe_render_scale(595.0, 842.0, dpi=200), 200.0 / 72.0, rel_tol=1e-9)
+
+    # Invalid / zero / non-finite dimensions rejected safely before allocation
+    for bad_w, bad_h in [(0.0, 100.0), (-10.0, 100.0), (math.nan, 100.0), (math.inf, 100.0), (1e200, 1e200)]:
+        with pytest.raises(ValueError):
+            compute_safe_render_scale(bad_w, bad_h, dpi=36)
+
+    # PyMuPDFPageBackend passes safe pre-allocation Matrix(scale, scale) for extreme page (100_000 x 50_000 pt)
+    captured_pymupdf = {}
+
+    class _FakePix:
+        width = 2
+        height = 1
+        samples = b"\xff\xff\xff\xff\xff\xff"
+
+    class _FakeFitzPage:
+        rect = SimpleNamespace(x0=0.0, y0=0.0, x1=100_000.0, y1=50_000.0)
+
+        def get_pixmap(self, **kwargs):
+            captured_pymupdf.update(kwargs)
+            return _FakePix()
+
+    PyMuPDFPageBackend(_FakeFitzPage(), 0).render_to_image(dpi=36)
+    mat = captured_pymupdf["matrix"]
+    assert mat.a == mat.d
+    assert mat.a <= 36.0 / 72.0
+    assert (100_000.0 * mat.a) * (50_000.0 * mat.d) <= MAX_RENDER_PIXELS + 1e-6
+
+    # PdfiumPageBackend passes safe pre-allocation scale for extreme page (100_000 x 50_000 pt)
+    captured_pdfium = {}
+
+    class _FakeBitmap:
+        def to_pil(self):
+            return PIL.Image.new("RGB", (2, 1))
+
+    class _FakePdfiumPage:
+        def get_size(self):
+            return (100_000.0, 50_000.0)
+
+        def render(self, **kwargs):
+            captured_pdfium.update(kwargs)
+            return _FakeBitmap()
+
+    monkeypatch.setattr("docuready.ingest.pdf_backend.pdfium_backend._PYPDFIUM2_AVAILABLE", True)
+    PdfiumPageBackend(_FakePdfiumPage(), 0).render_to_image(dpi=36)
+    scale = captured_pdfium["scale"]
+    assert scale <= 36.0 / 72.0
+    assert (100_000.0 * scale) * (50_000.0 * scale) <= MAX_RENDER_PIXELS + 1e-6
+
+
+def test_final_pass_replacement_history_and_graph_uid_edge_cases(tmp_path: Path) -> None:
+    from docuready.pipeline import _AuditedDocuments
+
+    pkt_dir = tmp_path / "pkt"
+    pkt_dir.mkdir()
+    p_orig = _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
+    p_extra = _make_pdf(pkt_dir / "income_cert_2.pdf", "Income Certificate\nIncome: 95000")
+    p_other = _make_pdf(pkt_dir / "residence_cert.pdf", "Residence Certificate\nDistrict: Khordha")
+
+    # 1. Replacement-first ordering + duplicate-slot bookkeeping (no false RULE-SLOT-DUP)
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    d_orig = pipeline.extractor.extract_document(str(p_orig), expected_type=DocumentType.INCOME_CERT)
+    d_extra = pipeline.extractor.extract_document(str(p_extra), expected_type=DocumentType.INCOME_CERT)
+    d_other = pipeline.extractor.extract_document(str(p_other), expected_type=DocumentType.RESIDENCE_CERT)
+
+    # Deliberately place d_extra BEFORE d_orig in _ingested_docs
+    docs_in = _AuditedDocuments(
+        {DocumentType.INCOME_CERT: d_orig, DocumentType.RESIDENCE_CERT: d_other},
+        duplicate_slots={DocumentType.INCOME_CERT: ["income_cert.pdf", "income_cert_2.pdf"]},
+        ingested_docs=[d_extra, d_orig, d_other],
+    )
+    res_rep, docs_rep = pipeline.replace_document_and_reaudit(
+        docs_in, str(p_extra), DocumentType.INCOME_CERT, packet_id="pkt-order"
+    )
+    ingested_paths = [Path(d.file_path).name for d in docs_rep._ingested_docs]
+    assert ingested_paths.count("income_cert.pdf") == 0
+    assert ingested_paths.count("income_cert_2.pdf") == 1
+    assert "residence_cert.pdf" in ingested_paths
+    assert not any(f.rule_id == "RULE-SLOT-DUP" for f in res_rep.findings)
+
+    # 2. AuditHistoryStore uses None for absent predecessor slot and real doc_id for existing slot
+    store = AuditHistoryStore()
+    init_docs = {DocumentType.INCOME_CERT: d_orig}
+    run1 = store.record_initial_run("pkt-slot", res_rep, init_docs, {"findings": []}, "2026-11-16")
+    new_docs = {DocumentType.INCOME_CERT: d_orig, DocumentType.RESIDENCE_CERT: d_other}
+    rep_absent = store.record_replacement_run(
+        "pkt-slot", DocumentType.RESIDENCE_CERT, "", "residence_cert.pdf", "Added missing slot", res_rep, new_docs, {"findings": []}, "2026-11-16"
+    )
+    assert rep_absent["run"]["replacement_event"]["old_doc_id"] is None
+    assert rep_absent["run"]["document_slots"]["RESIDENCE_CERT"]["replaces"] is None
+    assert rep_absent["run"]["document_slots"]["INCOME_CERT"]["doc_id"] == run1.document_slots["INCOME_CERT"]["doc_id"]
+
+    # 3. Graph fallback UID namespace never collides with report UIDs
+    dup_rep = analyze_packet_duplicates([d_orig, d_extra], enable_visual=False)
+    # Force a duplicate match between doc-000 (d_orig) and doc-001 (d_extra), then pass d_other at index 1 without d_extra
+    from docuready.evidence.duplicate_detector import DuplicateMatch
+    dup_rep.matches.append(
+        DuplicateMatch(
+            kind="EXACT_BINARY",
+            doc_a="INCOME_CERT",
+            doc_b="INCOME_CERT",
+            doc_uid_a="doc-000",
+            doc_uid_b="doc-001",
+            similarity=1.0,
+            is_duplicate=True,
+        )
+    )
+    graph = build_evidence_graph(
+        res_rep,
+        {DocumentType.INCOME_CERT: d_orig, DocumentType.RESIDENCE_CERT: d_other},
+        duplicate_report=dup_rep,
+        run_id="run-1",
+        ingested_docs=[d_orig, d_other],  # d_other is NOT in dup_rep.doc_uids!
+    )
+    assert "doc:doc-001" not in graph.nodes
+    assert "doc:doc-extra-000" in graph.nodes
+    assert not any(e.edge_type == EdgeType.DUPLICATES for e in graph.edges)

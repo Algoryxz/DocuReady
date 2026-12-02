@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import io
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import PIL.Image
 import pymupdf
 
-from docuready.ingest.pdf_backend.base import PDFDocumentBackend, PDFPageBackend
+from docuready.ingest.pdf_backend.base import (
+    MAX_RENDER_PIXELS,
+    PDFDocumentBackend,
+    PDFPageBackend,
+    compute_safe_render_scale,
+)
 
 
 class PyMuPDFPageBackend(PDFPageBackend):
@@ -50,12 +55,11 @@ class PyMuPDFPageBackend(PDFPageBackend):
             for w in raw_words
         ]
 
-    def render_to_image(self, dpi: int = 200) -> PIL.Image.Image:
-        # Enforce decompression bomb prevention: limit DPI if page is huge
+    def render_to_image(self, dpi: int = 200, max_pixels: Optional[int] = MAX_RENDER_PIXELS) -> PIL.Image.Image:
+        # Enforce pre-allocation pixel budget without silently raising DPI above requested
         r = self.rect
-        area = (r[2] - r[0]) * (r[3] - r[1])
-        effective_dpi = 72 if area > 2000 * 2000 else dpi
-        pix = self._page.get_pixmap(dpi=effective_dpi)
+        scale = compute_safe_render_scale(r[2] - r[0], r[3] - r[1], dpi=dpi, max_pixels=max_pixels)
+        pix = self._page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
         try:
             img = PIL.Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         except Exception:

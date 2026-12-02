@@ -404,11 +404,16 @@ class AuditPipeline:
         replaced_doc = current_docs.get(doc_type)
         if replaced_doc is not None:
             replaced_name = os.path.basename(replaced_doc.file_path)
+            replacement_name = os.path.basename(replacement_file_path)
             duplicate_files = effective_duplicates.get(doc_type, [])
-            for index, name in enumerate(duplicate_files):
-                if name == replaced_name:
-                    duplicate_files[index] = os.path.basename(replacement_file_path)
-                    break
+            if replaced_name in duplicate_files:
+                if replacement_name in duplicate_files and replacement_name != replaced_name:
+                    duplicate_files.remove(replaced_name)
+                else:
+                    idx = duplicate_files.index(replaced_name)
+                    duplicate_files[idx] = replacement_name
+            if len(duplicate_files) <= 1:
+                effective_duplicates.pop(doc_type, None)
 
         generation_ts = datetime.now().isoformat()
         if self.execution_mode == "pack" and self.engine is not None:
@@ -446,20 +451,22 @@ class AuditPipeline:
         norm_replacement = _norm_path(replacement_file_path)
 
         updated_ingested: List[ExtractedDocument] = []
-        replaced_in_list = False
+        promoted = False
         for item in retained_ingested:
             norm_item = _norm_path(item.file_path)
-            if not replaced_in_list and norm_replaced is not None and norm_item == norm_replaced:
-                updated_ingested.append(new_doc)
-                replaced_in_list = True
-            elif norm_replacement is not None and norm_item == norm_replacement:
-                # Replacement file already existed as an extra upload: promote it without duplicating
-                if not replaced_in_list:
+            if norm_replaced is not None and norm_item == norm_replaced:
+                # Always omit the replaced original regardless of ordering
+                if not promoted:
                     updated_ingested.append(new_doc)
-                    replaced_in_list = True
+                    promoted = True
+            elif norm_replacement is not None and norm_item == norm_replacement:
+                # Replacement file already existed as an extra upload: promote once
+                if not promoted:
+                    updated_ingested.append(new_doc)
+                    promoted = True
             else:
                 updated_ingested.append(item)
-        if not replaced_in_list:
+        if not promoted:
             updated_ingested.append(new_doc)
 
         # Reconcile any slots in current_docs (e.g. caller-added slots) missing from updated_ingested

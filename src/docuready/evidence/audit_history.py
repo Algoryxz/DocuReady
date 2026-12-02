@@ -24,7 +24,7 @@ class DocumentReplacementEvent:
     run_id: str
     parent_run_id: str
     slot: str
-    old_doc_id: str
+    old_doc_id: Optional[str]
     new_doc_id: str
     old_file_name: str
     new_file_name: str
@@ -254,7 +254,7 @@ class AuditHistoryStore:
                 raise ValueError(f"Cannot record replacement: slot '{slot_key}' is missing from new_docs.")
 
             run_id = f"run-{len(runs) + 1}-{uuid.uuid4().hex[:6]}"
-            old_doc_id = parent_run.document_slots.get(slot_key, {}).get("doc_id", f"doc-{slot_key}-prev")
+            old_doc_id: Optional[str] = parent_run.document_slots.get(slot_key, {}).get("doc_id")
             docs_copy = copy.deepcopy(dict(new_docs))
             new_slots = self._snapshot_slots(
                 docs_copy,

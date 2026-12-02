@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import io
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import PIL.Image
 
-from docuready.ingest.pdf_backend.base import PDFDocumentBackend, PDFPageBackend
+from docuready.ingest.pdf_backend.base import (
+    MAX_RENDER_PIXELS,
+    PDFDocumentBackend,
+    PDFPageBackend,
+    compute_safe_render_scale,
+)
 
 try:
     import pypdfium2 as pdfium
@@ -72,8 +77,9 @@ class PdfiumPageBackend(PDFPageBackend):
             "to prevent provenance corruption."
         )
 
-    def render_to_image(self, dpi: int = 200) -> PIL.Image.Image:
-        scale = dpi / 72.0
+    def render_to_image(self, dpi: int = 200, max_pixels: Optional[int] = MAX_RENDER_PIXELS) -> PIL.Image.Image:
+        r = self.rect
+        scale = compute_safe_render_scale(r[2] - r[0], r[3] - r[1], dpi=dpi, max_pixels=max_pixels)
         pil_image = self._page.render(scale=scale).to_pil()
         return pil_image.convert("RGB")
 

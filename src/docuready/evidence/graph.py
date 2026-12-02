@@ -163,12 +163,21 @@ def build_evidence_graph(
 
     docs_to_graph: List[ExtractedDocument] = list(ingested_docs) if ingested_docs else list(extracted_docs.values())
     uid_map = duplicate_report.doc_uids if duplicate_report is not None else {}
+    used_report_uids = set(uid_map.values())
+    fallback_seq = 0
     node_id_by_label: Dict[str, str] = {}
 
     # Document, Page, ExtractedField nodes
-    for idx, doc in enumerate(docs_to_graph):
+    for doc in docs_to_graph:
         dt = doc.doc_type.value if hasattr(doc.doc_type, "value") else str(doc.doc_type)
-        uid = uid_map.get(id(doc), f"doc-{idx:03d}")
+        if id(doc) in uid_map:
+            uid = uid_map[id(doc)]
+        else:
+            uid = f"doc-extra-{fallback_seq:03d}"
+            while uid in used_report_uids:
+                fallback_seq += 1
+                uid = f"doc-extra-{fallback_seq:03d}"
+            fallback_seq += 1
         doc_id = f"doc:{uid}"
         node_id_by_label.setdefault(dt, doc_id)
         graph.add_node(
