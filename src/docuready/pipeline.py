@@ -4,6 +4,8 @@ Connects file ingestion, field extraction, validation, and document replacement.
 """
 
 from __future__ import annotations
+from collections import OrderedDict
+import copy
 import hashlib
 import os
 import sys
@@ -65,6 +67,7 @@ def _resolve_default_pack_dir() -> Path:
 
 
 _DEFAULT_PACK_DIR = _resolve_default_pack_dir()
+_MAX_CACHED_PACKETS = 16
 
 
 class AuditPipeline:
@@ -106,8 +109,8 @@ class AuditPipeline:
         self.as_of = effective_as_of
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
-        self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
-        self._last_ingested_docs: Dict[str, List[ExtractedDocument]] = {}
+        self._last_duplicate_slots: OrderedDict[str, Dict[DocumentType, List[str]]] = OrderedDict()
+        self._last_ingested_docs: OrderedDict[str, List[ExtractedDocument]] = OrderedDict()
         self.last_duplicate_report: Optional[DuplicateReport] = None
         self.last_evidence_graph: Optional[EvidenceGraph] = None
         self.last_evidence_bundle: Optional[Dict[str, Any]] = None
@@ -163,7 +166,12 @@ class AuditPipeline:
         self.last_duplicate_report = None
         self.last_evidence_graph = None
         self.last_evidence_bundle = None
-        pid = packet_id or f"pkt-{hashlib.sha256(os.path.abspath(packet_dir).encode('utf-8')).hexdigest()[:12]}"
+        if packet_id is not None:
+            pid = packet_id
+        elif self.execution_mode == "legacy":
+            pid = os.path.basename(packet_dir)
+        else:
+            pid = f"pkt-{hashlib.sha256(os.path.abspath(packet_dir).encode('utf-8')).hexdigest()[:12]}"
         logger.info("Starting audit for packet_id=%s", pid)
 
         # Expected canonical filename stems or auto-detect
@@ -259,17 +267,19 @@ class AuditPipeline:
         try:
             dup_report = analyze_packet_duplicates(ingested_docs, cancel_check=cancel_check)
             dup_findings = build_duplicate_findings(dup_report)
-            graph = build_evidence_graph(
-                audit_result,
-                extracted_docs,
-                duplicate_report=dup_report,
-                run_id=run_id,
-                ingested_docs=ingested_docs,
-            )
             if dup_findings:
-                audit_result.findings.extend(dup_findings)
-                audit_result.derive_readiness_from_findings()
-                # Rebuild graph so new duplicate findings are reflected without partial publication
+                staged_result = copy.copy(audit_result)
+                staged_result.findings = list(audit_result.findings) + list(dup_findings)
+                staged_result.derive_readiness_from_findings()
+                graph = build_evidence_graph(
+                    staged_result,
+                    extracted_docs,
+                    duplicate_report=dup_report,
+                    run_id=run_id,
+                    ingested_docs=ingested_docs,
+                )
+            else:
+                staged_result = None
                 graph = build_evidence_graph(
                     audit_result,
                     extracted_docs,
@@ -279,16 +289,38 @@ class AuditPipeline:
                 )
             bundle = {
                 "run_id": run_id,
+                "packet_id": audit_result.packet_id,
                 "duplicate_report": dup_report,
                 "evidence_graph": graph,
             }
+            if staged_result is not None:
+                audit_result.findings = staged_result.findings
+                audit_result.overall_status = staged_result.overall_status
             self.last_duplicate_report = dup_report
             self.last_evidence_graph = graph
             self.last_evidence_bundle = bundle
         except AuditCancelledError:
+            self.last_duplicate_report = None
+            self.last_evidence_graph = None
+            self.last_evidence_bundle = None
             raise
         except Exception:
+            self.last_duplicate_report = None
+            self.last_evidence_graph = None
+            self.last_evidence_bundle = None
             logger.warning("Evidence-stage processing failed for run %s; returning primary audit.", run_id)
+
+    def clear_packet_cache(self, packet_id: Optional[str] = None) -> None:
+        """Clear retained per-packet document/slot caches (or a single packet_id)."""
+        if packet_id is None:
+            self._last_duplicate_slots.clear()
+            self._last_ingested_docs.clear()
+            self.last_duplicate_report = None
+            self.last_evidence_graph = None
+            self.last_evidence_bundle = None
+        else:
+            self._last_duplicate_slots.pop(packet_id, None)
+            self._last_ingested_docs.pop(packet_id, None)
 
     def _record_duplicate_slots(
         self,
@@ -297,9 +329,17 @@ class AuditPipeline:
         duplicate_slots: Dict[DocumentType, List[str]],
         ingested_docs: Optional[List[ExtractedDocument]] = None,
     ) -> _AuditedDocuments:
-        self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
         ingested_copy = list(ingested_docs) if ingested_docs is not None else list(docs.values())
-        self._last_ingested_docs[pid] = ingested_copy
+        if self.execution_mode != "legacy":
+            self._last_duplicate_slots.pop(pid, None)
+            self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
+            while len(self._last_duplicate_slots) > _MAX_CACHED_PACKETS:
+                self._last_duplicate_slots.popitem(last=False)
+
+            self._last_ingested_docs.pop(pid, None)
+            self._last_ingested_docs[pid] = ingested_copy
+            while len(self._last_ingested_docs) > _MAX_CACHED_PACKETS:
+                self._last_ingested_docs.popitem(last=False)
         return _AuditedDocuments(docs, duplicate_slots, ingested_copy)
 
     def _resolve_source_duplicate_slots(
@@ -339,13 +379,13 @@ class AuditPipeline:
             raise ValueError(
                 f"Conflicting as_of ({as_of}) and audit_date ({audit_date}) provided"
             )
+        self.last_duplicate_report = None
+        self.last_evidence_graph = None
+        self.last_evidence_bundle = None
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
         effective_as_of = as_of or audit_date or self.as_of
         t0 = time.perf_counter()
-        self.last_duplicate_report = None
-        self.last_evidence_graph = None
-        self.last_evidence_bundle = None
         new_docs = dict(current_docs)
         slot_langs = get_slot_ocr_langs(self.pack, doc_type)
         new_doc = self.extractor.extract_document(
@@ -388,23 +428,59 @@ class AuditPipeline:
             raise AuditCancelledError("Audit was cancelled by user.")
 
         if isinstance(current_docs, _AuditedDocuments):
-            base_ingested = list(current_docs._ingested_docs)
+            retained_ingested = list(current_docs._ingested_docs)
         elif source_packet_id is not None and source_packet_id in self._last_ingested_docs:
-            base_ingested = list(self._last_ingested_docs[source_packet_id])
+            retained_ingested = list(self._last_ingested_docs[source_packet_id])
         else:
-            base_ingested = list(current_docs.values())
+            retained_ingested = []
+
+        def _norm_path(p: Optional[str]) -> Optional[str]:
+            if not p:
+                return None
+            if os.path.isabs(p) or os.path.dirname(p):
+                return os.path.normcase(os.path.abspath(p))
+            return os.path.normcase(p)
 
         replaced_path = replaced_doc.file_path if replaced_doc is not None else None
+        norm_replaced = _norm_path(replaced_path)
+        norm_replacement = _norm_path(replacement_file_path)
+
         updated_ingested: List[ExtractedDocument] = []
         replaced_in_list = False
-        for item in base_ingested:
-            if not replaced_in_list and replaced_path is not None and item.file_path == replaced_path:
+        for item in retained_ingested:
+            norm_item = _norm_path(item.file_path)
+            if not replaced_in_list and norm_replaced is not None and norm_item == norm_replaced:
                 updated_ingested.append(new_doc)
                 replaced_in_list = True
+            elif norm_replacement is not None and norm_item == norm_replacement:
+                # Replacement file already existed as an extra upload: promote it without duplicating
+                if not replaced_in_list:
+                    updated_ingested.append(new_doc)
+                    replaced_in_list = True
             else:
                 updated_ingested.append(item)
         if not replaced_in_list:
             updated_ingested.append(new_doc)
+
+        # Reconcile any slots in current_docs (e.g. caller-added slots) missing from updated_ingested
+        present_ids = {id(d) for d in updated_ingested}
+        present_paths = {_norm_path(d.file_path) for d in updated_ingested if _norm_path(d.file_path)}
+        present_keys = {(d.doc_type, _norm_path(d.file_path)) for d in updated_ingested}
+        for slot_dt, slot_doc in new_docs.items():
+            if slot_dt == doc_type:
+                continue
+            slot_norm_path = _norm_path(slot_doc.file_path)
+            slot_key = (slot_doc.doc_type, slot_norm_path)
+            if (
+                id(slot_doc) not in present_ids
+                and slot_key not in present_keys
+                and (slot_norm_path is None or slot_norm_path not in present_paths)
+            ):
+                updated_ingested.append(slot_doc)
+                present_ids.add(id(slot_doc))
+                if slot_norm_path is not None:
+                    present_paths.add(slot_norm_path)
+                present_keys.add(slot_key)
 
         run_id = f"{packet_id}:{uuid.uuid4().hex[:8]}"
         self._attach_evidence_intelligence(

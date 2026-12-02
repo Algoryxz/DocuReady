@@ -93,25 +93,37 @@ def test_b4_page_limit_same_doc_type_and_stable_ids(tmp_path: Path, monkeypatch:
     da = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(inc_a), raw_text="Annual Family Income Certificate 95000 Verified")
     db = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(inc_b), raw_text="Annual Family Income Certificate 95000 Verified")
     same_type_report = analyze_packet_duplicates([da, db], enable_visual=False)
-    assert any(m.kind == "PAGE_TEXT" and m.is_duplicate and m.doc_uid_a != m.doc_uid_b for m in same_type_report.matches)
+    assert any(
+        m.kind == "PAGE_TEXT"
+        and m.is_duplicate
+        and m.doc_uid_a != m.doc_uid_b
+        and m.page_a == 1
+        and m.page_b == 1
+        for m in same_type_report.matches
+    )
 
-    # Gate 2C: Stable duplicate finding IDs across removal of an unrelated pair
+    # Gate 2C: Stable duplicate finding IDs even when an unrelated pair is removed and positions shift
+    pair1_a = _make_pdf(tmp_path / "pair1_a.pdf", "Pair One Content Alpha 999999999")
+    pair1_b = _make_pdf(tmp_path / "pair1_b.pdf", "Pair One Content Alpha 999999999")
+    pair1_b.write_bytes(pair1_a.read_bytes())
+    d1a = ExtractedDocument(doc_type=DocumentType.MARKSHEET, file_path=str(pair1_a))
+    d1b = ExtractedDocument(doc_type=DocumentType.BANK_PASSBOOK, file_path=str(pair1_b))
+
     p3 = _make_pdf(tmp_path / "other_a.pdf", "Residence Certificate Distinct Content Here 12345")
     p4 = _make_pdf(tmp_path / "other_b.pdf", "Residence Certificate Distinct Content Here 12345")
     p4.write_bytes(p3.read_bytes())
     dc = ExtractedDocument(doc_type=DocumentType.RESIDENCE_CERT, file_path=str(p3))
     dd = ExtractedDocument(doc_type=DocumentType.CASTE_CERT, file_path=str(p4))
 
-    rep_both = analyze_packet_duplicates([da, db, dc, dd], enable_visual=False)
+    rep_both = analyze_packet_duplicates([d1a, d1b, dc, dd], enable_visual=False)
     findings_both = build_duplicate_findings(rep_both)
-    second_pair_id_before = next(f.rule_id for f in findings_both if "CASTE_CERT" in f.documents_involved)
+    second_pair_ids_before = {f.rule_id for f in findings_both if "CASTE_CERT" in f.documents_involved}
+    assert second_pair_ids_before
 
-    # Keep the same slot/uid positions by replacing pair 1 with non-duplicate
-    da_clean = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(_make_pdf(tmp_path / "clean_a.pdf", "Unique Income A 11111111111111111")))
-    db_clean = ExtractedDocument(doc_type=DocumentType.BANK_PASSBOOK, file_path=str(_make_pdf(tmp_path / "clean_b.pdf", "Unique Bank B 22222222222222222")))
-    rep_after = analyze_packet_duplicates([da_clean, db_clean, dc, dd], enable_visual=False)
+    # Remove pair1_a so pair1's match disappears AND dc/dd shift from positions 2,3 to 1,2
+    rep_after = analyze_packet_duplicates([d1b, dc, dd], enable_visual=False)
     findings_after = build_duplicate_findings(rep_after)
-    assert second_pair_id_before in {f.rule_id for f in findings_after}
+    assert {f.rule_id for f in findings_after} == second_pair_ids_before
 
 
 def test_b6_evidence_graph_unique_nodes_and_opaque_packet_id(tmp_path: Path) -> None:
@@ -206,37 +218,115 @@ def test_b7_audit_history_detachment_composite_diff_and_lineage(tmp_path: Path, 
 
 
 def test_gate4_and_gate5_replacement_retains_extra_files_and_atomic_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Gate 4: Two identical income_cert files + one residence_cert; replacing residence_cert retains income duplicate
-    inc1 = _make_pdf(tmp_path / "income_cert.pdf", "Income Certificate\nIncome: 80000")
-    inc2 = _make_pdf(tmp_path / "income_cert_copy.pdf", "Income Certificate\nIncome: 80000")
+    # Gate 4: Two identical income_cert files + one residence_cert; replacement lives outside packet_dir
+    pkt_dir = tmp_path / "packet_in"
+    pkt_dir.mkdir()
+    repl_dir = tmp_path / "replacements"
+    repl_dir.mkdir()
+
+    inc1 = _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
+    inc2 = _make_pdf(pkt_dir / "income_cert_copy.pdf", "Income Certificate\nIncome: 80000")
     inc2.write_bytes(inc1.read_bytes())
-    res1 = _make_pdf(tmp_path / "residence_cert.pdf", "Residence Certificate Old")
-    res2 = _make_pdf(tmp_path / "residence_cert_v2.pdf", "Residence Certificate New")
+    res1 = _make_pdf(pkt_dir / "residence_cert.pdf", "Residence Certificate Old")
+    res2 = _make_pdf(repl_dir / "residence_cert_v2.pdf", "Residence Certificate New")
 
     pipeline = AuditPipeline(as_of=date(2026, 11, 16))
-    audit1, docs1 = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-g4")
-    assert any(f.rule_id.startswith("RULE-DUP-") for f in audit1.findings)
+    audit1, docs1 = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-g4")
+    income_dup_ids_1 = {
+        f.rule_id for f in audit1.findings if f.rule_id.startswith("RULE-DUP-") and "INCOME_CERT" in f.documents_involved
+    }
+    assert income_dup_ids_1
     run_id_1 = pipeline.last_evidence_bundle["run_id"]
 
     audit2, _ = pipeline.replace_document_and_reaudit(docs1, str(res2), DocumentType.RESIDENCE_CERT, packet_id="pkt-g4")
-    assert any(f.rule_id.startswith("RULE-DUP-") for f in audit2.findings)
+    income_dup_ids_2 = {
+        f.rule_id for f in audit2.findings if f.rule_id.startswith("RULE-DUP-") and "INCOME_CERT" in f.documents_involved
+    }
+    assert income_dup_ids_1 == income_dup_ids_2
     assert pipeline.last_evidence_bundle is not None
     assert pipeline.last_evidence_bundle["run_id"] != run_id_1
 
-    # Gate 5A & 5B: Evidence-stage failure does not block primary audit, and stale evidence is cleared
+    # Gate 5A & 5B: Evidence-stage failure does not mutate primary audit findings, and stale evidence is cleared
     monkeypatch.setattr("docuready.pipeline.build_evidence_graph", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("graph fail")))
-    audit3, _ = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-g5")
+    audit3, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-g5")
     assert audit3.packet_id == "pkt-g5"
+    assert not any(f.rule_id.startswith("RULE-DUP-") for f in audit3.findings)
     assert pipeline.last_duplicate_report is None
     assert pipeline.last_evidence_graph is None
     assert pipeline.last_evidence_bundle is None
 
 
-def test_legacy_mode_skips_evidence_overhead(tmp_path: Path) -> None:
-    _make_pdf(tmp_path / "income_cert.pdf", "Income Certificate\nIncome: 80000")
+def test_legacy_mode_skips_evidence_overhead_and_preserves_packet_id(tmp_path: Path) -> None:
+    pkt_dir = tmp_path / "legacy_pkt_dir"
+    pkt_dir.mkdir()
+    _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
     pipeline = AuditPipeline(use_legacy_validator=True, as_of=date(2026, 11, 16))
-    res, _ = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-legacy")
+    res, _ = pipeline.load_and_audit_packet(str(pkt_dir))
+    assert res.packet_id == "legacy_pkt_dir"
     assert not any(f.rule_id.startswith("RULE-DUP-") for f in res.findings)
     assert pipeline.last_duplicate_report is None
     assert pipeline.last_evidence_graph is None
+    assert pipeline.last_evidence_bundle is None
+    assert pipeline._last_ingested_docs == {}
+
+
+def test_second_pass_hardening_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Graph sanitizes arbitrary run_id and drops DUPLICATES edges to absent document nodes
+    pkt_dir = tmp_path / "pkt"
+    pkt_dir.mkdir()
+    p1 = _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
+    p2 = _make_pdf(pkt_dir / "income_cert_2.pdf", "Income Certificate\nIncome: 80000")
+    p2.write_bytes(p1.read_bytes())
+
+    d1 = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(p1))
+    d2 = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(p2))
+    dup_rep = analyze_packet_duplicates([d1, d2], enable_visual=False)
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    res, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-12345678")
+    graph_missing = build_evidence_graph(
+        res,
+        {DocumentType.INCOME_CERT: d1},
+        duplicate_report=dup_rep,
+        run_id="Ramesh_Kumar_Private_Run",
+        ingested_docs=[d1],  # d2 omitted intentionally
+    )
+    serialized = json.dumps(graph_missing.to_dict())
+    assert "Ramesh_Kumar" not in serialized
+    assert not any(e.edge_type == EdgeType.DUPLICATES for e in graph_missing.edges)
+
+    # 2. Reconcile caller-added slot + promote already-ingested extra upload on replacement
+    res_init, docs_init = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-reconcile")
+    extra_caste = _make_pdf(tmp_path / "caste_extra.pdf", "Caste Certificate\nApplicant: Test")
+    docs_init[DocumentType.CASTE_CERT] = ExtractedDocument(
+        doc_type=DocumentType.CASTE_CERT,
+        file_path=str(extra_caste),
+        raw_text="Caste Certificate\nApplicant: Different Person\nCaste: General\nCertificate No: 999999",
+    )
+    # Replace INCOME_CERT using p2 (which was already ingested as extra upload in pkt_dir)
+    res_rep, docs_rep = pipeline.replace_document_and_reaudit(docs_init, str(p2), DocumentType.INCOME_CERT, packet_id="pkt-reconcile")
+    assert not any(f.rule_id.startswith("RULE-DUP-") for f in res_rep.findings)
+    assert any(d.doc_type == DocumentType.CASTE_CERT for d in docs_rep._ingested_docs)
+
+    # 3. Bare basename (Streamlit sanitized path) must not resolve an unrelated file in CWD
+    monkeypatch.chdir(pkt_dir)
+    stale_doc = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path="income_cert.pdf", raw_text="Stale income text")
+    other_doc = ExtractedDocument(doc_type=DocumentType.CASTE_CERT, file_path=str(extra_caste), raw_text="Different caste text")
+    bare_rep = analyze_packet_duplicates([stale_doc, other_doc], enable_visual=False)
+    assert "income_cert.pdf" not in bare_rep.binary_tokens
+    assert "caste_extra.pdf" in bare_rep.binary_tokens
+
+    # 4. AuditHistoryStore rejects missing parent or missing slot and isolates doc mutations
+    store = AuditHistoryStore()
+    with pytest.raises(ValueError, match="no initial audit run"):
+        store.record_replacement_run("missing-pkt", DocumentType.INCOME_CERT, "a.pdf", "b.pdf", "r", res, docs_rep, {"findings": []}, "2026-11-16")
+    doc_map = {DocumentType.INCOME_CERT: d1}
+    store.record_initial_run("pkt-iso", res, doc_map, {"findings": []}, "2026-11-16")
+    d1.raw_text = "MUTATED_BY_CALLER"
+    assert store.get_latest_docs("pkt-iso")[DocumentType.INCOME_CERT].raw_text != "MUTATED_BY_CALLER"
+    with pytest.raises(ValueError, match="missing from new_docs"):
+        store.record_replacement_run("pkt-iso", DocumentType.RESIDENCE_CERT, "a.pdf", "b.pdf", "r", res, doc_map, {"findings": []}, "2026-11-16")
+
+    # 5. Cache clear resets retained state
+    pipeline.clear_packet_cache()
+    assert pipeline._last_ingested_docs == {}
     assert pipeline.last_evidence_bundle is None

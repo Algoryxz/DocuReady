@@ -81,6 +81,28 @@
 | Arch Trivial #1 (Atomic run-owned publication) | **Valid** | Resets evidence attributes at attempt start, generates unique per-attempt `run_id`, and publishes `last_evidence_bundle` atomically. |
 | Arch Trivial #2 (History lineage contract) | **Valid** | `record_initial_run()` rejects overwrite (`ValueError`); `record_replacement_run()` mutates `parent_run` only after successor & diff succeed. |
 
+### 6.1 Second CodeRabbit Pass Remediation (`9540045`)
+
+| Finding | Classification | Remediation & Verification |
+|---|---|---|
+| `pipeline.py:391` (Reconcile retained uploads with `current_docs`) | **Valid (Major)** | Reconciles caller-added/updated `current_docs` slots with retained `_ingested_docs` while preserving extra uploads. |
+| `pipeline.py:273` (Atomic evidence enrichment) | **Valid (Major)** | Stages duplicate findings & readiness in a copy before `build_evidence_graph`; resets `last_*` on failure/cancellation. |
+| `duplicate_detector.py:146` (Stable upload identity) | **Valid (Major)** | Separates positional `doc_uid` (for graph) from packet-scoped content/path `stable_id` (`up-<16hex>`) for `RULE-DUP-*` IDs. |
+| `graph.py:141` (Full `run_id` sanitization) | **Valid (Major)** | Normalizes entire caller-provided `run_id` via `_opaque_run_id()` across graph `run_id`, node ID, and node label. |
+| `pipeline.py:166` (Legacy default `packet_id`) | **Valid (Major)** | Preserves `os.path.basename(packet_dir)` when `packet_id=None` in `legacy` mode; keeps opaque `pkt-<12hex>` in `pack` mode. |
+| `duplicate_detector.py:281` + `tests` (Visual text guard & page test) | **Valid (Minor)** | Guard compares `ua != ub` (doc UIDs); test asserts `PAGE_TEXT` match with `page_a == 1`, `page_b == 1`. |
+| `tests/test_b4_b6_b7_salvage.py:107` (Positional ID stability test) | **Valid (Minor)** | Removes first binary duplicate pair so remaining pair shifts positional indices while retaining identical `rule_id`s. |
+| `tests/test_b4_b6_b7_salvage.py:222` (External replacement test) | **Valid (Minor)** | Replacement PDF created outside packet dir; asserts original `INCOME_CERT` duplicate finding survives `RESIDENCE_CERT` replacement. |
+| `pipeline.py:401` (Promote already-ingested replacement) | **Valid (Minor)** | Matches `replacement_file_path` by normalized path (not bytes) and promotes existing upload without duplicating records. |
+| `graph.py:306` (Omit dangling `DUPLICATES` edges) | **Valid (Minor)** | Emits `DUPLICATES` edges only when both `src_id` and `dst_id` exist as `DOCUMENT` nodes in `graph.nodes`. |
+| Arch Minor #1–#4 (Workload, Streamlit basenames, bounded cache, bundle lifecycle) | **Valid (Minor)** | Streaming 64 KB hashing, 4M-pixel render thumbnail cap, pairing-loop `cancel_check`, `_is_explicit_file_path()` ignores bare basenames, LRU `_MAX_CACHED_PACKETS=16` + `clear_packet_cache()` + legacy bypass, pre-cancel bundle reset. |
+| Arch Trivial (`audit_history.py` thread-safety & isolation) | **Valid (Trivial)** | Added `threading.RLock`, `copy.deepcopy` on stored/returned `ExtractedDocument` snapshots, and rejection of missing parent/slot or non-active supersession. |
+
+**Final Qualification after Second Remediation:**
+- Focused tests (`tests/test_b4_b6_b7_salvage.py`, `tests/test_golden_baseline.py`): **20 passed, 1 warning in 5.70s**
+- Complete Python suite (`pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`): **1,120 passed, 0 failed, 0 skipped, 1 warning in 250.85s**
+- `tests/golden/legacy_v0/GOLDEN_BASELINE.json` SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged)
+
 ---
 
 ## 7. PR #103 Disposition

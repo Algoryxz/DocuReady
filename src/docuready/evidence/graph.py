@@ -119,6 +119,7 @@ class EvidenceGraph:
 
 
 _OPAQUE_ID_RE = re.compile(r"^(?:pkt|app)-[a-f0-9]{8,32}$")
+_OPAQUE_RUN_ID_RE = re.compile(r"^run-(?:\d{1,8}|[a-f0-9]{8,32})$")
 
 
 def _opaque_packet_id(raw_id: str) -> str:
@@ -127,6 +128,14 @@ def _opaque_packet_id(raw_id: str) -> str:
     if _OPAQUE_ID_RE.match(clean):
         return clean
     return f"pkt-{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _opaque_run_id(raw_run_id: str) -> str:
+    """Return an opaque run identifier so caller-supplied run IDs never leak PII."""
+    clean = (raw_run_id or "").strip()
+    if _OPAQUE_RUN_ID_RE.match(clean):
+        return clean
+    return f"run-{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:12]}"
 
 
 def build_evidence_graph(
@@ -138,7 +147,7 @@ def build_evidence_graph(
 ) -> EvidenceGraph:
     """Build a deterministic, privacy-safe evidence relationship graph from an audit."""
     safe_pid = _opaque_packet_id(audit_result.packet_id)
-    safe_run_id = run_id.replace(audit_result.packet_id, safe_pid) if audit_result.packet_id else run_id
+    safe_run_id = _opaque_run_id(run_id)
     graph = EvidenceGraph(run_id=safe_run_id)
     edge_seq = 0
 
@@ -299,12 +308,21 @@ def build_evidence_graph(
                 )
             )
 
-    # Duplicate edges from B4
+    # Duplicate edges from B4 (only when both document nodes exist in the graph)
     if duplicate_report is not None:
         for m in duplicate_report.matches:
             if m.is_duplicate:
-                src_id = f"doc:{m.doc_uid_a}" if m.doc_uid_a else node_id_by_label.get(m.doc_a, f"doc:{m.doc_a}")
-                dst_id = f"doc:{m.doc_uid_b}" if m.doc_uid_b else node_id_by_label.get(m.doc_b, f"doc:{m.doc_b}")
+                src_id = f"doc:{m.doc_uid_a}" if m.doc_uid_a else node_id_by_label.get(m.doc_a)
+                dst_id = f"doc:{m.doc_uid_b}" if m.doc_uid_b else node_id_by_label.get(m.doc_b)
+                src_node = graph.nodes.get(src_id) if src_id else None
+                dst_node = graph.nodes.get(dst_id) if dst_id else None
+                if (
+                    not src_node
+                    or not dst_node
+                    or src_node.node_type != NodeType.DOCUMENT
+                    or dst_node.node_type != NodeType.DOCUMENT
+                ):
+                    continue
                 graph.add_edge(
                     GraphEdge(
                         next_edge_id(),

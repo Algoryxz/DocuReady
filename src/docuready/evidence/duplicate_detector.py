@@ -31,6 +31,18 @@ from docuready.ingest.extractor import MAX_PDF_PAGES
 
 MAX_DUPLICATE_DOCS = 25
 MAX_TOTAL_PAGE_HASHES = 250
+MAX_DUPLICATE_MATCHES = 500
+MAX_RENDER_PIXELS = 4_000_000
+_HASH_CHUNK_SIZE = 65536
+
+
+def _is_explicit_file_path(file_path: Optional[str]) -> bool:
+    """Return True only for explicit paths (not bare basenames that could resolve in CWD)."""
+    if not file_path:
+        return False
+    if not (os.path.isabs(file_path) or os.path.dirname(file_path)):
+        return False
+    return os.path.isfile(file_path)
 
 
 def _ephemeral_hmac(key: bytes, payload: bytes) -> str:
@@ -74,6 +86,8 @@ class DuplicateMatch:
     basis: str = ""
     doc_uid_a: Optional[str] = None
     doc_uid_b: Optional[str] = None
+    stable_id_a: Optional[str] = None
+    stable_id_b: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -142,6 +156,7 @@ def analyze_packet_duplicates(
     uid_for_obj: Dict[int, str] = {}
     label_for_uid: Dict[str, str] = {}
     doc_by_uid: Dict[str, ExtractedDocument] = {}
+    stable_id_for_uid: Dict[str, str] = {}
     for idx, doc in enumerate(bounded_docs):
         uid = f"doc-{idx:03d}"
         uid_for_obj[id(doc)] = uid
@@ -155,26 +170,54 @@ def analyze_packet_duplicates(
 
             raise AuditCancelledError("Audit was cancelled by user.")
 
-    # Stage 1: Exact binary fingerprinting (ephemeral HMAC)
+    # Stage 1: Exact binary fingerprinting (streaming ephemeral HMAC + stable upload identity)
     by_bin_token: Dict[str, List[ExtractedDocument]] = {}
+    seen_stable_bases: Dict[str, int] = {}
     for doc in bounded_docs:
         _check_cancel()
-        doc_label = label_for_uid[uid_for_obj[id(doc)]]
+        uid = uid_for_obj[id(doc)]
+        doc_label = label_for_uid[uid]
         file_name = os.path.basename(doc.file_path) if doc.file_path else doc_label
-        if doc.file_path and os.path.isfile(doc.file_path):
+        content_digest = ""
+        if _is_explicit_file_path(doc.file_path):
             try:
+                mac = hmac.new(key, b"", hashlib.sha256)
+                sha = hashlib.sha256()
                 with open(doc.file_path, "rb") as fh:
-                    tok = _ephemeral_hmac(key, fh.read())
+                    while True:
+                        _check_cancel()
+                        chunk = fh.read(_HASH_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        mac.update(chunk)
+                        sha.update(chunk)
+                tok = mac.hexdigest()[:16]
+                content_digest = sha.hexdigest()[:16]
                 report.binary_tokens[file_name] = tok
                 by_bin_token.setdefault(tok, []).append(doc)
             except OSError:
                 pass
+        if not content_digest:
+            norm_text = re.sub(r"\s+", " ", (doc.raw_text or "").strip().lower())[:4000]
+            content_digest = hashlib.sha256(
+                f"{doc.status}|{doc.page_count}|{norm_text}".encode("utf-8")
+            ).hexdigest()[:16]
+        base_stable = hashlib.sha256(
+            f"{doc_label}|{file_name}|{content_digest}".encode("utf-8")
+        ).hexdigest()[:16]
+        occ = seen_stable_bases.get(base_stable, 0) + 1
+        seen_stable_bases[base_stable] = occ
+        stable_id_for_uid[uid] = f"up-{base_stable}" if occ == 1 else f"up-{base_stable}-{occ}"
 
     seen_pairs: set[Tuple[str, str]] = set()
     for tok, group in by_bin_token.items():
+        _check_cancel()
         if len(group) > 1:
             for i in range(len(group)):
+                _check_cancel()
                 for j in range(i + 1, len(group)):
+                    if len(report.matches) >= MAX_DUPLICATE_MATCHES:
+                        break
                     d1, d2 = group[i], group[j]
                     u1, u2 = uid_for_obj[id(d1)], uid_for_obj[id(d2)]
                     pair = (min(u1, u2), max(u1, u2))
@@ -186,6 +229,8 @@ def analyze_packet_duplicates(
                             doc_b=label_for_uid[u2],
                             doc_uid_a=u1,
                             doc_uid_b=u2,
+                            stable_id_a=stable_id_for_uid[u1],
+                            stable_id_b=stable_id_for_uid[u2],
                             similarity=1.0,
                             is_duplicate=True,
                             basis="Identical binary content within the current packet.",
@@ -203,7 +248,7 @@ def analyze_packet_duplicates(
         file_name = os.path.basename(doc.file_path) if doc.file_path else doc_label
         if doc.status != "VALID" or (doc.page_count and doc.page_count > MAX_PDF_PAGES):
             continue
-        if not doc.file_path or not os.path.isfile(doc.file_path):
+        if not _is_explicit_file_path(doc.file_path):
             continue
         try:
             from docuready.ingest.pdf_backend import get_pdf_backend
@@ -222,14 +267,19 @@ def analyze_packet_duplicates(
                         tokens_for_doc.append(ptok)
                         page_text_index.setdefault(ptok, []).append((uid, doc_label, p_no))
                     if enable_visual and len(page_dhashes) < MAX_TOTAL_PAGE_HASHES:
+                        img = None
                         try:
                             img = page.render_to_image(dpi=36)
+                            if img.width * img.height > MAX_RENDER_PIXELS:
+                                img.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
                             base_h = _dhash_64(img)
                             rots = _dhash_all_rotations(img)
                             page_dhashes.append((uid, doc_label, p_no, base_h, rots))
-                            img.close()
                         except Exception:
                             pass
+                        finally:
+                            if img is not None:
+                                img.close()
                 if tokens_for_doc:
                     report.page_tokens[file_name] = tokens_for_doc
         except Exception as exc:
@@ -239,9 +289,13 @@ def analyze_packet_duplicates(
 
     # Detect page-level text duplicates (cross-doc or intra-doc repeated pages)
     for ptok, occs in page_text_index.items():
+        _check_cancel()
         if len(occs) > 1:
             for i in range(len(occs)):
+                _check_cancel()
                 for j in range(i + 1, len(occs)):
+                    if len(report.matches) >= MAX_DUPLICATE_MATCHES:
+                        break
                     (ua, da, pa), (ub, db, pb) = occs[i], occs[j]
                     if ua == ub and pa == pb:
                         continue
@@ -252,6 +306,8 @@ def analyze_packet_duplicates(
                             doc_b=db,
                             doc_uid_a=ua,
                             doc_uid_b=ub,
+                            stable_id_a=stable_id_for_uid.get(ua),
+                            stable_id_b=stable_id_for_uid.get(ub),
                             page_a=pa,
                             page_b=pb,
                             similarity=1.0,
@@ -271,6 +327,8 @@ def analyze_packet_duplicates(
             _check_cancel()
             ua, da, pa, ha, _ = page_dhashes[i]
             for j in range(i + 1, len(page_dhashes)):
+                if len(report.matches) >= MAX_DUPLICATE_MATCHES:
+                    break
                 ub, db, pb, _, rots_b = page_dhashes[j]
                 if ua == ub and pa == pb:
                     continue
@@ -285,7 +343,7 @@ def analyze_packet_duplicates(
                             continue
                         ta = re.sub(r"\s+", " ", (doc_obj_a.raw_text or "").strip().lower())
                         tb = re.sub(r"\s+", " ", (doc_obj_b.raw_text or "").strip().lower())
-                        if da != db and len(ta) >= 30 and len(tb) >= 30:
+                        if ua != ub and len(ta) >= 30 and len(tb) >= 30:
                             if difflib.SequenceMatcher(None, ta[:2000], tb[:2000]).ratio() < 0.75:
                                 continue
                     sim = 1.0 - (min_dist / 64.0)
@@ -296,6 +354,8 @@ def analyze_packet_duplicates(
                             doc_b=db,
                             doc_uid_a=ua,
                             doc_uid_b=ub,
+                            stable_id_a=stable_id_for_uid.get(ua),
+                            stable_id_b=stable_id_for_uid.get(ub),
                             page_a=pa,
                             page_b=pb,
                             similarity=sim,
@@ -308,6 +368,8 @@ def analyze_packet_duplicates(
     for i in range(len(bounded_docs)):
         _check_cancel()
         for j in range(i + 1, len(bounded_docs)):
+            if len(report.matches) >= MAX_DUPLICATE_MATCHES:
+                break
             d1, d2 = bounded_docs[i], bounded_docs[j]
             u1, u2 = uid_for_obj[id(d1)], uid_for_obj[id(d2)]
             if (min(u1, u2), max(u1, u2)) in seen_pairs:
@@ -327,6 +389,8 @@ def analyze_packet_duplicates(
                             doc_b=label_for_uid[u2],
                             doc_uid_a=u1,
                             doc_uid_b=u2,
+                            stable_id_a=stable_id_for_uid.get(u1),
+                            stable_id_b=stable_id_for_uid.get(u2),
                             similarity=ratio,
                             is_duplicate=False,
                             basis="High structural similarity but distinct entity anchor fields; treated as shared government template.",
@@ -340,6 +404,8 @@ def analyze_packet_duplicates(
                             doc_b=label_for_uid[u2],
                             doc_uid_a=u1,
                             doc_uid_b=u2,
+                            stable_id_a=stable_id_for_uid.get(u1),
+                            stable_id_b=stable_id_for_uid.get(u2),
                             similarity=ratio,
                             is_duplicate=True,
                             basis=f"High text similarity ({ratio:.2%}) without distinct entity anchors.",
@@ -350,9 +416,9 @@ def analyze_packet_duplicates(
 
 
 def _stable_duplicate_rule_id(m: DuplicateMatch) -> str:
-    """Derive a deterministic, PII-free rule_id from the duplicate pair identity."""
-    ua = m.doc_uid_a or m.doc_a
-    ub = m.doc_uid_b or m.doc_b
+    """Derive a deterministic, PII-free rule_id from the stable packet-scoped upload identity."""
+    ua = m.stable_id_a or m.doc_uid_a or m.doc_a
+    ub = m.stable_id_b or m.doc_uid_b or m.doc_b
     left = (ua, m.page_a if m.page_a is not None else 0)
     right = (ub, m.page_b if m.page_b is not None else 0)
     if right < left:

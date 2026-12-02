@@ -7,6 +7,7 @@ chains without destroying prior audit evidence when documents are replaced.
 from __future__ import annotations
 
 import copy
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -155,6 +156,7 @@ class AuditHistoryStore:
     """Ephemeral session-scoped store of immutable audit runs per packet."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._runs_by_packet: Dict[str, List[AuditRunRecord]] = {}
         self._docs_by_packet: Dict[str, Dict[DocumentType, ExtractedDocument]] = {}
 
@@ -193,33 +195,37 @@ class AuditHistoryStore:
         as_of: str,
         scheme_id: str = "odisha_post_matric",
     ) -> AuditRunRecord:
-        if packet_id in self._runs_by_packet and self._runs_by_packet[packet_id]:
-            raise ValueError(f"Audit history already exists for packet '{packet_id}'.")
-        run_id = f"run-1-{uuid.uuid4().hex[:6]}"
-        record = AuditRunRecord(
-            run_id=run_id,
-            packet_id=packet_id,
-            parent_run_id=None,
-            created_at=datetime.now(timezone.utc).isoformat(),
-            as_of=as_of,
-            scheme_id=scheme_id,
-            status="ACTIVE",
-            readiness_score=audit_result.readiness_score,
-            overall_status=audit_result.overall_status.value,
-            summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
-            document_slots=self._snapshot_slots(extracted_docs),
-            findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
-        )
-        self._runs_by_packet[packet_id] = [record]
-        self._docs_by_packet[packet_id] = dict(extracted_docs)
-        return record
+        with self._lock:
+            if packet_id in self._runs_by_packet and self._runs_by_packet[packet_id]:
+                raise ValueError(f"Audit history already exists for packet '{packet_id}'.")
+            run_id = f"run-1-{uuid.uuid4().hex[:6]}"
+            docs_copy = copy.deepcopy(dict(extracted_docs))
+            record = AuditRunRecord(
+                run_id=run_id,
+                packet_id=packet_id,
+                parent_run_id=None,
+                created_at=datetime.now(timezone.utc).isoformat(),
+                as_of=as_of,
+                scheme_id=scheme_id,
+                status="ACTIVE",
+                readiness_score=audit_result.readiness_score,
+                overall_status=audit_result.overall_status.value,
+                summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
+                document_slots=self._snapshot_slots(docs_copy),
+                findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
+            )
+            self._runs_by_packet[packet_id] = [record]
+            self._docs_by_packet[packet_id] = docs_copy
+            return copy.deepcopy(record)
 
     def get_latest_docs(self, packet_id: str) -> Optional[Dict[DocumentType, ExtractedDocument]]:
-        docs = self._docs_by_packet.get(packet_id)
-        return dict(docs) if docs is not None else None
+        with self._lock:
+            docs = self._docs_by_packet.get(packet_id)
+            return copy.deepcopy(docs) if docs is not None else None
 
     def get_history(self, packet_id: str) -> List[Dict[str, Any]]:
-        return [r.to_dict() for r in self._runs_by_packet.get(packet_id, [])]
+        with self._lock:
+            return [r.to_dict() for r in self._runs_by_packet.get(packet_id, [])]
 
     def record_replacement_run(
         self,
@@ -234,74 +240,88 @@ class AuditHistoryStore:
         as_of: str,
         scheme_id: str = "odisha_post_matric",
     ) -> Dict[str, Any]:
-        runs = self._runs_by_packet.get(packet_id, [])
-        parent_run = runs[-1] if runs else None
-        run_id = f"run-{len(runs) + 1}-{uuid.uuid4().hex[:6]}"
-        slot_key = slot.value if hasattr(slot, "value") else str(slot)
-        old_doc_id = (
-            parent_run.document_slots.get(slot_key, {}).get("doc_id", f"doc-{slot_key}-prev")
-            if parent_run
-            else f"doc-{slot_key}-prev"
-        )
-        new_slots = self._snapshot_slots(
-            new_docs,
-            prev_slots=parent_run.document_slots if parent_run else None,
-            replaced_slot=slot_key,
-            old_doc_id=old_doc_id,
-        )
-        new_doc_id = new_slots.get(slot_key, {}).get("doc_id", f"doc-{slot_key}-new")
+        with self._lock:
+            runs = self._runs_by_packet.get(packet_id, [])
+            if not runs:
+                raise ValueError(f"Cannot record replacement: no initial audit run exists for packet '{packet_id}'.")
+            parent_run = runs[-1]
+            if parent_run.status != "ACTIVE" or parent_run.superseded_by_run_id is not None:
+                raise ValueError(f"Cannot supersede non-active run '{parent_run.run_id}'.")
 
-        event = DocumentReplacementEvent(
-            event_id=f"rep-{uuid.uuid4().hex[:8]}",
-            packet_id=packet_id,
-            run_id=run_id,
-            parent_run_id=parent_run.run_id if parent_run else "",
-            slot=slot_key,
-            old_doc_id=old_doc_id,
-            new_doc_id=new_doc_id,
-            old_file_name=redact_text_pii(old_file_name),
-            new_file_name=redact_text_pii(new_file_name),
-            reason=redact_text_pii(reason),
-            timestamp=datetime.now(timezone.utc).isoformat(),
-        )
+            slot_key = slot.value if hasattr(slot, "value") else str(slot)
+            new_doc_keys = {k.value if hasattr(k, "value") else str(k) for k in new_docs.keys()}
+            if slot_key not in new_doc_keys:
+                raise ValueError(f"Cannot record replacement: slot '{slot_key}' is missing from new_docs.")
 
-        curr_record = AuditRunRecord(
-            run_id=run_id,
-            packet_id=packet_id,
-            parent_run_id=parent_run.run_id if parent_run else None,
-            created_at=datetime.now(timezone.utc).isoformat(),
-            as_of=as_of,
-            scheme_id=scheme_id,
-            status="ACTIVE",
-            readiness_score=audit_result.readiness_score,
-            overall_status=audit_result.overall_status.value,
-            summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
-            document_slots=new_slots,
-            findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
-            replacement_event=event,
-        )
-        comparison = compare_audit_runs(parent_run, curr_record) if parent_run else None
+            run_id = f"run-{len(runs) + 1}-{uuid.uuid4().hex[:6]}"
+            old_doc_id = parent_run.document_slots.get(slot_key, {}).get("doc_id", f"doc-{slot_key}-prev")
+            docs_copy = copy.deepcopy(dict(new_docs))
+            new_slots = self._snapshot_slots(
+                docs_copy,
+                prev_slots=parent_run.document_slots,
+                replaced_slot=slot_key,
+                old_doc_id=old_doc_id,
+            )
+            new_doc_id = new_slots.get(slot_key, {}).get("doc_id", f"doc-{slot_key}-new")
 
-        # Commit lineage update atomically only after successor record & diff succeed
-        if parent_run is not None:
+            event = DocumentReplacementEvent(
+                event_id=f"rep-{uuid.uuid4().hex[:8]}",
+                packet_id=packet_id,
+                run_id=run_id,
+                parent_run_id=parent_run.run_id,
+                slot=slot_key,
+                old_doc_id=old_doc_id,
+                new_doc_id=new_doc_id,
+                old_file_name=redact_text_pii(old_file_name),
+                new_file_name=redact_text_pii(new_file_name),
+                reason=redact_text_pii(reason),
+                timestamp=datetime.now(timezone.utc).isoformat(),
+            )
+
+            curr_record = AuditRunRecord(
+                run_id=run_id,
+                packet_id=packet_id,
+                parent_run_id=parent_run.run_id,
+                created_at=datetime.now(timezone.utc).isoformat(),
+                as_of=as_of,
+                scheme_id=scheme_id,
+                status="ACTIVE",
+                readiness_score=audit_result.readiness_score,
+                overall_status=audit_result.overall_status.value,
+                summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
+                document_slots=new_slots,
+                findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
+                replacement_event=event,
+            )
+            comparison = compare_audit_runs(parent_run, curr_record)
+
+            # Build response snapshots before mutating parent_run status
+            curr_dict = curr_record.to_dict()
+            prev_history = [r.to_dict() for r in runs]
+            prev_history[-1]["status"] = "SUPERSEDED"
+            prev_history[-1]["superseded_by_run_id"] = run_id
+            full_history = prev_history + [copy.deepcopy(curr_dict)]
+
             parent_run.status = "SUPERSEDED"
             parent_run.superseded_by_run_id = run_id
-        runs.append(curr_record)
-        self._runs_by_packet[packet_id] = runs
-        self._docs_by_packet[packet_id] = dict(new_docs)
+            runs.append(curr_record)
+            self._runs_by_packet[packet_id] = runs
+            self._docs_by_packet[packet_id] = docs_copy
 
-        return {
-            "run": curr_record.to_dict(),
-            "comparison": comparison,
-            "history": self.get_history(packet_id),
-        }
+            return {
+                "run": curr_dict,
+                "comparison": comparison,
+                "history": full_history,
+            }
 
     def clear_packet(self, packet_id: str) -> None:
-        self._runs_by_packet.pop(packet_id, None)
-        self._docs_by_packet.pop(packet_id, None)
+        with self._lock:
+            self._runs_by_packet.pop(packet_id, None)
+            self._docs_by_packet.pop(packet_id, None)
 
     def clear_all(self) -> int:
-        count = len(self._runs_by_packet)
-        self._runs_by_packet.clear()
-        self._docs_by_packet.clear()
-        return count
+        with self._lock:
+            count = len(self._runs_by_packet)
+            self._runs_by_packet.clear()
+            self._docs_by_packet.clear()
+            return count
