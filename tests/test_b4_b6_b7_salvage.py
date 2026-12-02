@@ -460,3 +460,119 @@ def test_final_pass_replacement_history_and_graph_uid_edge_cases(tmp_path: Path)
     assert "doc:doc-001" not in graph.nodes
     assert "doc:doc-extra-000" in graph.nodes
     assert not any(e.edge_type == EdgeType.DUPLICATES for e in graph.edges)
+
+
+def test_b7_audit_history_redacts_findings_snapshot(tmp_path: Path) -> None:
+    import copy
+
+    p_inc = _make_pdf(tmp_path / "income_cert.pdf", "Income Certificate\nIncome: 80000")
+    p_aad = _make_pdf(tmp_path / "ramesh_kumar_aadhaar.pdf", "Aadhaar\n2345 6789 0123")
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    res1, docs1 = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-pii")
+
+    raw_public_1 = {
+        "summary_counts": {"FAIL": 1, "PASS": 1},
+        "findings": [
+            {
+                "rule_id": "RULE-NAME-01",
+                "status": "FAIL",
+                "field": "applicant_name",
+                "documents_involved": ["AADHAAR", "INCOME_CERT"],
+                "message": "Mismatch on Aadhaar 2345 6789 0123, phone +91 98765 43210, Account: 1122334455 in ramesh_kumar_aadhaar.pdf.",
+                "remediation": "Re-upload ramesh_kumar_aadhaar.pdf for phone +91 98765 43210.",
+                "evidence": [
+                    {
+                        "document_type": "AADHAAR",
+                        "file_name": "ramesh_kumar_aadhaar.pdf",
+                        "raw_snippet": "Aadhaar 2345 6789 0123 Account: 1122334455",
+                    }
+                ],
+            },
+            {
+                "rule_id": "RULE-INC-01",
+                "status": "PASS",
+                "field": "annual_income",
+                "documents_involved": ["INCOME_CERT"],
+                "message": "Annual income verified within threshold.",
+                "remediation": "",
+                "evidence": [],
+            },
+        ],
+    }
+    raw_public_1_snapshot = copy.deepcopy(raw_public_1)
+
+    store = AuditHistoryStore()
+    run1 = store.record_initial_run("pkt-pii", res1, docs1, raw_public_1, as_of="2026-11-16")
+
+    # Caller input dictionary must remain completely unmutated
+    assert raw_public_1 == raw_public_1_snapshot
+
+    # Stored initial snapshot must redact raw PII & applicant-specific filename while preserving format & structural IDs
+    s1 = json.dumps(run1.findings_snapshot)
+    for secret in ("2345 6789 0123", "98765 43210", "1122334455", "ramesh_kumar_aadhaar.pdf"):
+        assert secret not in s1
+    f_fail = run1.findings_snapshot[0]
+    assert f_fail["rule_id"] == "RULE-NAME-01"
+    assert f_fail["status"] == "FAIL"
+    assert f_fail["documents_involved"] == ["AADHAAR", "INCOME_CERT"]
+    assert "XXXX-XXXX-0123" in f_fail["message"]
+    assert "••••••••10" in f_fail["message"]
+    assert "••••••••4455" in f_fail["message"]
+    assert "[REDACTED DOCUMENT]" in f_fail["message"]
+    assert "[REDACTED DOCUMENT]" in f_fail["remediation"]
+    assert f_fail["evidence"][0]["file_name"] == "[REDACTED DOCUMENT]"
+    assert f_fail["evidence"][0]["raw_snippet"] == "[REDACTED EVIDENCE SNIPPET]"
+    assert run1.findings_snapshot[1]["message"] == "Annual income verified within threshold."
+
+    # Replacement run must also redact findings_snapshot & returned history while preserving comparison semantics
+    raw_public_2 = {
+        "summary_counts": {"FAIL": 0, "PASS": 2},
+        "findings": [
+            {
+                "rule_id": "RULE-NAME-01",
+                "status": "PASS",
+                "field": "applicant_name",
+                "documents_involved": ["AADHAAR", "INCOME_CERT"],
+                "message": "Verified Aadhaar 2345 6789 0123 in ramesh_kumar_aadhaar.pdf.",
+                "remediation": "",
+                "evidence": [
+                    {
+                        "document_type": "AADHAAR",
+                        "file_name": "ramesh_kumar_aadhaar.pdf",
+                        "raw_snippet": "2345 6789 0123",
+                    }
+                ],
+            },
+            {
+                "rule_id": "RULE-INC-01",
+                "status": "PASS",
+                "field": "annual_income",
+                "documents_involved": ["INCOME_CERT"],
+                "message": "Annual income verified within threshold.",
+                "remediation": "",
+                "evidence": [],
+            },
+        ],
+    }
+    raw_public_2_snapshot = copy.deepcopy(raw_public_2)
+    res2, docs2 = pipeline.replace_document_and_reaudit(docs1, str(p_aad), DocumentType.AADHAAR, packet_id="pkt-pii")
+    rep = store.record_replacement_run(
+        "pkt-pii",
+        DocumentType.AADHAAR,
+        "ramesh_kumar_aadhaar.pdf",
+        "aadhaar.pdf",
+        "Updated",
+        res2,
+        docs2,
+        raw_public_2,
+        as_of="2026-11-16",
+    )
+
+    assert raw_public_2 == raw_public_2_snapshot
+    rep_serialized = json.dumps(rep["run"]["findings_snapshot"]) + json.dumps(rep["history"])
+    for secret in ("2345 6789 0123", "98765 43210", "1122334455", "ramesh_kumar_aadhaar.pdf"):
+        assert secret not in rep_serialized
+    assert "XXXX-XXXX-0123" in rep["run"]["findings_snapshot"][0]["message"]
+    assert rep["run"]["findings_snapshot"][0]["evidence"][0]["raw_snippet"] == "[REDACTED EVIDENCE SNIPPET]"
+    assert len(rep["comparison"]["resolved_findings"]) == 1
+    assert rep["comparison"]["resolved_findings"][0]["rule_id"] == "RULE-NAME-01"

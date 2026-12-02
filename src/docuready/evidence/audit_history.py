@@ -14,7 +14,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from docuready.domain.models import AuditResult, DocumentType, ExtractedDocument
-from docuready.report.redact import redact_text_pii
+from docuready.report.redact import redact_audit_result_dict, redact_noncanonical_filenames, redact_text_pii
+
+
+def _redact_findings_snapshot(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return a deep-copied, structured PII-redacted findings snapshot."""
+    redacted = redact_audit_result_dict({"findings": copy.deepcopy(list(findings))})
+    return list(redacted.get("findings", []))
 
 
 @dataclass(frozen=True)
@@ -212,7 +218,7 @@ class AuditHistoryStore:
                 overall_status=audit_result.overall_status.value,
                 summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
                 document_slots=self._snapshot_slots(docs_copy),
-                findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
+                findings_snapshot=_redact_findings_snapshot(public_dict.get("findings", [])),
             )
             self._runs_by_packet[packet_id] = [record]
             self._docs_by_packet[packet_id] = docs_copy
@@ -272,8 +278,8 @@ class AuditHistoryStore:
                 slot=slot_key,
                 old_doc_id=old_doc_id,
                 new_doc_id=new_doc_id,
-                old_file_name=redact_text_pii(old_file_name),
-                new_file_name=redact_text_pii(new_file_name),
+                old_file_name=redact_noncanonical_filenames(redact_text_pii(old_file_name)),
+                new_file_name=redact_noncanonical_filenames(redact_text_pii(new_file_name)),
                 reason=redact_text_pii(reason),
                 timestamp=datetime.now(timezone.utc).isoformat(),
             )
@@ -290,7 +296,7 @@ class AuditHistoryStore:
                 overall_status=audit_result.overall_status.value,
                 summary_counts=copy.deepcopy(dict(public_dict.get("summary_counts", {}))),
                 document_slots=new_slots,
-                findings_snapshot=copy.deepcopy(list(public_dict.get("findings", []))),
+                findings_snapshot=_redact_findings_snapshot(public_dict.get("findings", [])),
                 replacement_event=event,
             )
             comparison = compare_audit_runs(parent_run, curr_record)

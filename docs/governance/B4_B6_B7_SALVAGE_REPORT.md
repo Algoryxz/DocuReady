@@ -120,6 +120,36 @@
 - Complete Python suite (`pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`): **1,122 passed, 0 failed, 0 skipped, 1 warning in 244.96s (0:04:04)**
 - `tests/golden/legacy_v0/GOLDEN_BASELINE.json` SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged)
 
+### 6.3 Final Status Verification (`c0ed24773b97317ea0a82d98a37e32c959315a26`)
+
+- **PR #106 State:** Open, `mergeable_state: clean`, HEAD `c0ed24773b97317ea0a82d98a37e32c959315a26` on `feat/backend-intelligence-salvage`.
+- **GitHub Actions & Checks (`11/11 success`):**
+  - `build-and-qualify`: `success`
+  - `test (3.11)`, `test (3.12)`, `test (3.13)`, `test (3.14)` (both runs): `success`
+  - `CodeRabbit`: `success`
+  - `Vercel Preview Comments`: `success`
+- **Newest CodeRabbit Review (`6155495791`, `2026-12-02T17:05:16Z`):** Explicitly reviewed `9cc0157` -> `c0ed247`: **0 Major**, **4 Minor** (1 new inline + 3 architectural), **1 Trivial** (architectural).
+  - **New Inline Finding (`discussion_r4773206433` — Minor):** `src/docuready/evidence/audit_history.py:213-215` — *Redact finding text before it enters audit history* (`findings_snapshot` in `record_initial_run` / `record_replacement_run`).
+- **Review Threads (28 total: 24 resolved, 4 unresolved):**
+  - **3 older outdated unresolved threads (`is_outdated: true`):**
+    1. `discussion_r4769300266` (`duplicate_detector.py`, `2026-12-02T12:11:57Z`) — stable duplicate finding IDs; fixed in `9cc0157`, not re-flagged in `c0ed247` review.
+    2. `discussion_r4769300274` (`graph.py`, `2026-12-02T12:11:57Z`) — packet/run ID privacy; fixed in `9540045`/`9cc0157`, not re-flagged in `c0ed247` review.
+    3. `discussion_r4769980204` (`pipeline.py`, `2026-12-02T13:07:02Z`) — retained upload reconciliation & replacement ordering; fixed in `9cc0157`/`c0ed247`, not re-flagged in `c0ed247` review.
+  - **1 active unresolved thread (`is_outdated: false`):**
+    4. `discussion_r4773206433` (`audit_history.py:213-215`, `2026-12-02T17:05:15Z`, Minor) — **Fixed** in this remediation via `_redact_findings_snapshot()` (`redact_audit_result_dict`), plus `redact_noncanonical_filenames(redact_text_pii(...))` on `DocumentReplacementEvent` filenames.
+  - *Note on thread resolution:* `github-mcp-server` does not expose a GraphQL thread-resolution mutation tool and shell `gh` is unauthenticated, so the 3 verified outdated threads (`discussion_r4769300266`, `discussion_r4769300274`, `discussion_r4769980204`) and `discussion_r4773206433` await UI/maintainer resolution after CodeRabbit confirms the new HEAD.
+
+#### Architectural Observations Disposition (`6155495791`)
+- **Second PDF pass latency / aggregate time budget (Minor):** **Mitigated / Deferred** — bounded by `MAX_DUPLICATE_DOCS=25`, `MAX_PDF_PAGES=50`, `MAX_TOTAL_PAGE_HASHES=250`, `MAX_RENDER_PIXELS=4_000_000`, streaming 64 KB hashing, `cancel_check`, and `legacy` skip; aggregate wall-clock timeout deferred.
+- **Streamlit unavailable-file coverage marker (Minor):** **Mitigated / Deferred** — `DuplicateReport.skipped_unavailable_files` and `to_summary_dict()` surface partial coverage; `AuditResult` / UI banner deferred.
+- **In-process packet-cache retention (Minor):** **Already Mitigated** — `_MAX_CACHED_PACKETS=16` LRU eviction, `clear_packet_cache()`, and `legacy` skip bound instance retention; caller-held `_AuditedDocuments` lifetime is controlled by the caller.
+- **`AuditHistoryStore` locking vs caller idempotency (Trivial):** **Deferred** — `threading.RLock`, `ACTIVE` parent validation, and pre-built snapshots preserve single-process consistency; idempotency keys / transactional persistence are out of scope for this ephemeral session store.
+
+**Final Qualification after PII Redaction Remediation:**
+- Focused tests (`tests/test_b4_b6_b7_salvage.py`, `tests/test_golden_baseline.py`): **23 passed, 1 warning in 8.81s**
+- Complete Python suite (`pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`): **1,123 passed, 0 failed, 0 skipped, 1 warning in 231.42s (0:03:51)**
+- `tests/golden/legacy_v0/GOLDEN_BASELINE.json` SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged)
+
 ---
 
 ## 7. PR #103 Disposition
