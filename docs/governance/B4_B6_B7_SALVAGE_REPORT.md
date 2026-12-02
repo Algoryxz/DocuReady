@@ -46,9 +46,9 @@
 ## 4. Verification Results
 
 - **Focused Salvage + Golden Baseline (`pytest tests/test_b4_b6_b7_salvage.py tests/test_golden_baseline.py -v`):**
-  - **`17 passed, 1 warning in 4.24s`** (0 failed, 0 skipped).
+  - **`19 passed, 1 warning in 5.69s`** (0 failed, 0 skipped).
 - **Complete Python Suite (`%TEMP%\docuready-pkg-venv\Scripts\python.exe -m pytest -q` with `TESSDATA_PREFIX=%TEMP%\docuready-tessdata`):**
-  - **`1117 passed, 0 failed, 0 skipped, 1 warning in 336.64s (0:05:36)`**.
+  - **`1119 passed, 0 failed, 0 skipped, 1 warning in 295.03s (0:04:55)`**.
 - **Legacy Golden Baseline (`tests/golden/legacy_v0/GOLDEN_BASELINE.json`):**
   - SHA-256: `E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9` (unchanged).
 
@@ -56,12 +56,33 @@
 
 ## 5. Security, Privacy, Compatibility & Remaining Risks
 
-- **Security / Privacy:** B4 HMAC tokens are ephemeral per packet audit; `EvidenceGraph.to_dict()` emits structural/provenance metadata without raw PII values; `AuditHistoryStore` applies `redact_text_pii()` to replacement reasons.
-- **Backwards Compatibility:** Existing `AuditPipeline` return tuple `(AuditResult, Dict[DocumentType, ExtractedDocument])` is unchanged; `use_legacy_validator=True` (`execution_mode == "legacy"`) does not emit `RULE-DUP-*` findings.
-- **Remaining Risks:** B4/B6/B7 outputs (`last_duplicate_report`, `last_evidence_graph`, `AuditHistoryStore`) are backend-only and not yet exposed in the Electron UI or sidecar JSON-RPC DTOs.
+- **Security / Privacy:** B4 HMAC tokens are ephemeral per packet audit; `EvidenceGraph.to_dict()` emits structural/provenance metadata without raw PII values and sanitizes non-opaque `packet_id` / directory basenames (`_opaque_packet_id`); `AuditHistoryStore` applies `redact_text_pii()` to replacement reasons and filenames.
+- **Backwards Compatibility:** Existing `AuditPipeline` return tuple `(AuditResult, Dict[DocumentType, ExtractedDocument])` is unchanged; `use_legacy_validator=True` (`execution_mode == "legacy"`) skips evidence-stage overhead and does not emit `RULE-DUP-*` findings.
+- **Remaining Risks:** B4/B6/B7 outputs (`last_duplicate_report`, `last_evidence_graph`, `last_evidence_bundle`, `AuditHistoryStore`) are backend-only and not yet exposed in the Electron UI or sidecar JSON-RPC DTOs.
 
 ---
 
-## 6. PR #103 Disposition
+## 6. CodeRabbit Review Remediation & Dispositions (PR #106)
 
-Keep PR #103 open as a draft until this salvage PR is reviewed and merged, then close PR #103 as superseded with a comment linking this PR.
+| Thread / Finding | Classification | Remediation & Evidence |
+|---|---|---|
+| `PRRT_kwDOVtR1gc6-mAVg` (`PR103_AND_BRANCH_HYGIENE_AUDIT.md:161`) | **Valid** | Updated PR #103 disposition to wait for PR #106 merge before closing as superseded with a link to PR #106. |
+| `PRRT_kwDOVtR1gc6-mAVk` (`audit_history.py:78`) | **Valid** | `to_dict()` now returns `copy.deepcopy` of `summary_counts`, `document_slots`, and `findings_snapshot`. |
+| `PRRT_kwDOVtR1gc6-mAVt` (`audit_history.py:86`) | **Valid** | `compare_audit_runs()` keys findings by `(rule_id, field, sorted(documents_involved), occ_idx)` instead of `rule_id` alone. |
+| `PRRT_kwDOVtR1gc6-mAVz` (`audit_history.py:182`) | **Valid** | Both `record_initial_run()` and `record_replacement_run()` `copy.deepcopy` `summary_counts` and `findings_snapshot`. |
+| `PRRT_kwDOVtR1gc6-mAV7` (`audit_history.py:217`) | **Valid** | `_snapshot_slots()` retains existing `doc_id` and `replaces` for unchanged slots across replacements. |
+| `PRRT_kwDOVtR1gc6-mAWD` (`duplicate_detector.py:181`) | **Valid** | Skips page opening/rendering for `status != "VALID"` or `page_count > MAX_PDF_PAGES` (`len(pdf_doc) > MAX_PDF_PAGES`). |
+| `PRRT_kwDOVtR1gc6-mAWK` (`duplicate_detector.py:188`) | **Valid** | Carries packet-local `doc_uid` (`doc-000`, ...) through page text & dHash indexes; skips only `uid_a == uid_b and pa == pb`. |
+| `PRRT_kwDOVtR1gc6-mAWP` (`duplicate_detector.py:331`) | **Valid** | Derives `RULE-DUP-<8HEX>` deterministically from SHA-256 of `(kind, uid_a:pa, uid_b:pb)`. |
+| `PRRT_kwDOVtR1gc6-mAWT` (`graph.py:137` + `pipeline.py:157`) | **Valid (CWE-359)** | `pipeline.py` generates opaque `pkt-<12hex>` when `packet_id` is omitted; `graph.py` applies `_opaque_packet_id()` consistently. |
+| `PRRT_kwDOVtR1gc6-mAWZ` (`graph.py:142`) | **Valid** | Each uploaded document receives a unique `doc:{uid}` node and `DUPLICATES` edges link `doc_uid_a` -> `doc_uid_b` without self-loops. |
+| `PRRT_kwDOVtR1gc6-mAWe` (`pipeline.py:352`) | **Valid** | `_AuditedDocuments` & `_last_ingested_docs` retain all ingested files; `replace_document_and_reaudit` updates only the replaced file. |
+| Arch Minor #2 (Evidence workload budget) | **Valid** | Bounded `MAX_DUPLICATE_DOCS=25`, `MAX_PDF_PAGES=50`, `MAX_TOTAL_PAGE_HASHES=250`, `cancel_check` checkpoints, `legacy` skip, and exception isolation. |
+| Arch Trivial #1 (Atomic run-owned publication) | **Valid** | Resets evidence attributes at attempt start, generates unique per-attempt `run_id`, and publishes `last_evidence_bundle` atomically. |
+| Arch Trivial #2 (History lineage contract) | **Valid** | `record_initial_run()` rejects overwrite (`ValueError`); `record_replacement_run()` mutates `parent_run` only after successor & diff succeed. |
+
+---
+
+## 7. PR #103 Disposition
+
+Keep PR #103 open as a draft until PR #106 is reviewed and merged, then close PR #103 as superseded with a comment linking PR #106.

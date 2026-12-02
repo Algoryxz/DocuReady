@@ -4,9 +4,11 @@ Connects file ingestion, field extraction, validation, and document replacement.
 """
 
 from __future__ import annotations
+import hashlib
 import os
 import sys
 import time
+import uuid
 import warnings
 from datetime import date, datetime
 from pathlib import Path
@@ -35,15 +37,17 @@ class AuditCancelledError(Exception):
 
 
 class _AuditedDocuments(dict[DocumentType, ExtractedDocument]):
-    """Document map with the duplicate metadata from its audit."""
+    """Document map with the duplicate metadata and full ingested list from its audit."""
 
     def __init__(
         self,
         docs: Dict[DocumentType, ExtractedDocument],
         duplicate_slots: Dict[DocumentType, List[str]],
+        ingested_docs: Optional[List[ExtractedDocument]] = None,
     ) -> None:
         super().__init__(docs)
         self._duplicate_slots = {k: list(v) for k, v in duplicate_slots.items()}
+        self._ingested_docs = list(ingested_docs) if ingested_docs is not None else list(docs.values())
 
 
 def _resolve_default_pack_dir() -> Path:
@@ -103,8 +107,10 @@ class AuditPipeline:
         self.audit_date = effective_as_of
         self.extractor = DocumentExtractor()
         self._last_duplicate_slots: Dict[str, Dict[DocumentType, List[str]]] = {}
+        self._last_ingested_docs: Dict[str, List[ExtractedDocument]] = {}
         self.last_duplicate_report: Optional[DuplicateReport] = None
         self.last_evidence_graph: Optional[EvidenceGraph] = None
+        self.last_evidence_bundle: Optional[Dict[str, Any]] = None
 
         if use_legacy_validator or scheme_config is not None:
             if not use_legacy_validator and scheme_config is not None:
@@ -154,8 +160,11 @@ class AuditPipeline:
             )
         effective_as_of = as_of or audit_date or self.as_of
         t0 = time.perf_counter()
-        pid = packet_id or os.path.basename(packet_dir)
-        logger.info("Starting audit for packet_id=%s in directory=%s", pid, os.path.basename(packet_dir))
+        self.last_duplicate_report = None
+        self.last_evidence_graph = None
+        self.last_evidence_bundle = None
+        pid = packet_id or f"pkt-{hashlib.sha256(os.path.abspath(packet_dir).encode('utf-8')).hexdigest()[:12]}"
+        logger.info("Starting audit for packet_id=%s", pid)
 
         # Expected canonical filename stems or auto-detect
         stem_mapping = {
@@ -213,14 +222,17 @@ class AuditPipeline:
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
 
+        run_id = f"{pid}:{uuid.uuid4().hex[:8]}"
+        ingested_snapshot = all_ingested_docs or list(extracted_docs.values())
         self._attach_evidence_intelligence(
             audit_result,
             extracted_docs,
-            all_ingested_docs or list(extracted_docs.values()),
-            run_id=f"{pid}:run",
+            ingested_snapshot,
+            run_id=run_id,
+            cancel_check=cancel_check,
         )
 
-        audited_docs = self._record_duplicate_slots(pid, extracted_docs, duplicate_slots)
+        audited_docs = self._record_duplicate_slots(pid, extracted_docs, duplicate_slots, ingested_snapshot)
 
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)
@@ -239,30 +251,56 @@ class AuditPipeline:
         extracted_docs: Dict[DocumentType, ExtractedDocument],
         ingested_docs: List[ExtractedDocument],
         run_id: str,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
-        """Run B4 ephemeral duplicate detection and B6 evidence graph construction."""
-        dup_report = analyze_packet_duplicates(ingested_docs)
-        if self.execution_mode != "legacy":
+        """Run B4 ephemeral duplicate detection and B6 evidence graph construction atomically."""
+        if self.execution_mode == "legacy":
+            return
+        try:
+            dup_report = analyze_packet_duplicates(ingested_docs, cancel_check=cancel_check)
             dup_findings = build_duplicate_findings(dup_report)
+            graph = build_evidence_graph(
+                audit_result,
+                extracted_docs,
+                duplicate_report=dup_report,
+                run_id=run_id,
+                ingested_docs=ingested_docs,
+            )
             if dup_findings:
                 audit_result.findings.extend(dup_findings)
                 audit_result.derive_readiness_from_findings()
-        self.last_duplicate_report = dup_report
-        self.last_evidence_graph = build_evidence_graph(
-            audit_result,
-            extracted_docs,
-            duplicate_report=dup_report,
-            run_id=run_id,
-        )
+                # Rebuild graph so new duplicate findings are reflected without partial publication
+                graph = build_evidence_graph(
+                    audit_result,
+                    extracted_docs,
+                    duplicate_report=dup_report,
+                    run_id=run_id,
+                    ingested_docs=ingested_docs,
+                )
+            bundle = {
+                "run_id": run_id,
+                "duplicate_report": dup_report,
+                "evidence_graph": graph,
+            }
+            self.last_duplicate_report = dup_report
+            self.last_evidence_graph = graph
+            self.last_evidence_bundle = bundle
+        except AuditCancelledError:
+            raise
+        except Exception:
+            logger.warning("Evidence-stage processing failed for run %s; returning primary audit.", run_id)
 
     def _record_duplicate_slots(
         self,
         pid: str,
         docs: Dict[DocumentType, ExtractedDocument],
         duplicate_slots: Dict[DocumentType, List[str]],
+        ingested_docs: Optional[List[ExtractedDocument]] = None,
     ) -> _AuditedDocuments:
         self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
-        return _AuditedDocuments(docs, duplicate_slots)
+        ingested_copy = list(ingested_docs) if ingested_docs is not None else list(docs.values())
+        self._last_ingested_docs[pid] = ingested_copy
+        return _AuditedDocuments(docs, duplicate_slots, ingested_copy)
 
     def _resolve_source_duplicate_slots(
         self,
@@ -305,6 +343,9 @@ class AuditPipeline:
             raise AuditCancelledError("Audit was cancelled by user.")
         effective_as_of = as_of or audit_date or self.as_of
         t0 = time.perf_counter()
+        self.last_duplicate_report = None
+        self.last_evidence_graph = None
+        self.last_evidence_bundle = None
         new_docs = dict(current_docs)
         slot_langs = get_slot_ocr_langs(self.pack, doc_type)
         new_doc = self.extractor.extract_document(
@@ -346,14 +387,35 @@ class AuditPipeline:
         if cancel_check is not None and cancel_check():
             raise AuditCancelledError("Audit was cancelled by user.")
 
+        if isinstance(current_docs, _AuditedDocuments):
+            base_ingested = list(current_docs._ingested_docs)
+        elif source_packet_id is not None and source_packet_id in self._last_ingested_docs:
+            base_ingested = list(self._last_ingested_docs[source_packet_id])
+        else:
+            base_ingested = list(current_docs.values())
+
+        replaced_path = replaced_doc.file_path if replaced_doc is not None else None
+        updated_ingested: List[ExtractedDocument] = []
+        replaced_in_list = False
+        for item in base_ingested:
+            if not replaced_in_list and replaced_path is not None and item.file_path == replaced_path:
+                updated_ingested.append(new_doc)
+                replaced_in_list = True
+            else:
+                updated_ingested.append(item)
+        if not replaced_in_list:
+            updated_ingested.append(new_doc)
+
+        run_id = f"{packet_id}:{uuid.uuid4().hex[:8]}"
         self._attach_evidence_intelligence(
             audit_result,
             new_docs,
-            list(new_docs.values()),
-            run_id=f"{packet_id}:run",
+            updated_ingested,
+            run_id=run_id,
+            cancel_check=cancel_check,
         )
 
-        audited_docs = self._record_duplicate_slots(packet_id, new_docs, effective_duplicates)
+        audited_docs = self._record_duplicate_slots(packet_id, new_docs, effective_duplicates, updated_ingested)
 
         t1 = time.perf_counter()
         audit_result.execution_time_ms = round((t1 - t0) * 1000.0, 3)

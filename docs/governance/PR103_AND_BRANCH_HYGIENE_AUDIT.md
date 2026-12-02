@@ -158,7 +158,7 @@
 
 ## 5. Safe Recommendations & Cleanup Plan (No Destructive Action Taken)
 
-1. **PR #103 Disposition:** **Close PR #103 as superseded by PR #105**, after confirming with the author (`Smarak-padhi`) whether to open a clean, focused follow-up branch off `main` for **B4 (`duplicate_detector.py`)** and **B6 (`graph.py`)** (and optionally B7 `audit_history.py`). Do **not** merge PR #103 into `main`.
+1. **PR #103 Disposition:** Keep PR #103 open as a draft until the selective salvage PR ([#106](https://github.com/Algoryxz/DocuReady/pull/106), which recovers the missing **B4 (`duplicate_detector.py`)**, **B6 (`graph.py`)**, and **B7 (`audit_history.py`)** functionality) is reviewed and merged. Once PR #106 is merged and the maintainer confirms no additional unique work needs preservation, close PR #103 as superseded with an explanatory comment linking PR #106. Do **not** merge PR #103 into `main`.
 2. **Proposed Remote Branch Cleanup List (35 branches, after maintainer review):**
    - Delete the **34 Category B** already-merged branches and **1 Category C** superseded branch (`fix/windows-exe-startup-and-ci`).
 3. **Explicit Preservation List (6 branches, DO NOT DELETE):**

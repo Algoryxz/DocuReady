@@ -7,6 +7,8 @@ DERIVED_FROM, CORROBORATES, and REQUIRES_REVIEW edges with full provenance.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -116,14 +118,28 @@ class EvidenceGraph:
         }
 
 
+_OPAQUE_ID_RE = re.compile(r"^(?:pkt|app)-[a-f0-9]{8,32}$")
+
+
+def _opaque_packet_id(raw_id: str) -> str:
+    """Return an opaque packet identifier so directory/person names never leak into graph nodes."""
+    clean = (raw_id or "").strip()
+    if _OPAQUE_ID_RE.match(clean):
+        return clean
+    return f"pkt-{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:12]}"
+
+
 def build_evidence_graph(
     audit_result: AuditResult,
     extracted_docs: Dict[Any, ExtractedDocument],
     duplicate_report: Optional[DuplicateReport] = None,
     run_id: str = "run-1",
+    ingested_docs: Optional[List[ExtractedDocument]] = None,
 ) -> EvidenceGraph:
     """Build a deterministic, privacy-safe evidence relationship graph from an audit."""
-    graph = EvidenceGraph(run_id=run_id)
+    safe_pid = _opaque_packet_id(audit_result.packet_id)
+    safe_run_id = run_id.replace(audit_result.packet_id, safe_pid) if audit_result.packet_id else run_id
+    graph = EvidenceGraph(run_id=safe_run_id)
     edge_seq = 0
 
     def next_edge_id() -> str:
@@ -131,15 +147,21 @@ def build_evidence_graph(
         edge_seq += 1
         return f"edge-{edge_seq:04d}"
 
-    run_node_id = f"run:{run_id}"
-    applicant_id = f"applicant:{audit_result.packet_id}"
-    graph.add_node(GraphNode(run_node_id, NodeType.AUDIT_RUN, f"Audit Run {run_id}", status=audit_result.overall_status.value))
-    graph.add_node(GraphNode(applicant_id, NodeType.APPLICANT, f"Packet {audit_result.packet_id}"))
+    run_node_id = f"run:{safe_run_id}"
+    applicant_id = f"applicant:{safe_pid}"
+    graph.add_node(GraphNode(run_node_id, NodeType.AUDIT_RUN, f"Audit Run {safe_run_id}", status=audit_result.overall_status.value))
+    graph.add_node(GraphNode(applicant_id, NodeType.APPLICANT, f"Packet {safe_pid}"))
+
+    docs_to_graph: List[ExtractedDocument] = list(ingested_docs) if ingested_docs else list(extracted_docs.values())
+    uid_map = duplicate_report.doc_uids if duplicate_report is not None else {}
+    node_id_by_label: Dict[str, str] = {}
 
     # Document, Page, ExtractedField nodes
-    for doc in extracted_docs.values():
+    for idx, doc in enumerate(docs_to_graph):
         dt = doc.doc_type.value if hasattr(doc.doc_type, "value") else str(doc.doc_type)
-        doc_id = f"doc:{dt}"
+        uid = uid_map.get(id(doc), f"doc-{idx:03d}")
+        doc_id = f"doc:{uid}"
+        node_id_by_label.setdefault(dt, doc_id)
         graph.add_node(
             GraphNode(
                 doc_id,
@@ -166,7 +188,7 @@ def build_evidence_graph(
             p_no = f.provenance.page_number if f.provenance else None
             if p_no is not None and p_no not in pages_seen:
                 pages_seen.add(p_no)
-                page_id = f"page:{dt}:{p_no}"
+                page_id = f"page:{uid}:{p_no}"
                 graph.add_node(GraphNode(page_id, NodeType.PAGE, f"{dt} p.{p_no}", document_type=dt, page_number=p_no))
                 graph.add_edge(
                     GraphEdge(
@@ -180,7 +202,7 @@ def build_evidence_graph(
                     )
                 )
 
-            fld_id = f"field:{dt}:{f.field_name}"
+            fld_id = f"field:{uid}:{f.field_name}"
             graph.add_node(
                 GraphNode(
                     fld_id,
@@ -193,7 +215,7 @@ def build_evidence_graph(
                     confidence=f.calibrated_confidence,
                 )
             )
-            parent_id = f"page:{dt}:{p_no}" if p_no is not None else doc_id
+            parent_id = f"page:{uid}:{p_no}" if p_no is not None else doc_id
             graph.add_edge(
                 GraphEdge(
                     next_edge_id(),
@@ -281,12 +303,14 @@ def build_evidence_graph(
     if duplicate_report is not None:
         for m in duplicate_report.matches:
             if m.is_duplicate:
+                src_id = f"doc:{m.doc_uid_a}" if m.doc_uid_a else node_id_by_label.get(m.doc_a, f"doc:{m.doc_a}")
+                dst_id = f"doc:{m.doc_uid_b}" if m.doc_uid_b else node_id_by_label.get(m.doc_b, f"doc:{m.doc_b}")
                 graph.add_edge(
                     GraphEdge(
                         next_edge_id(),
                         EdgeType.DUPLICATES,
-                        f"doc:{m.doc_a}",
-                        f"doc:{m.doc_b}",
+                        src_id,
+                        dst_id,
                         document_type=m.doc_a,
                         page_number=m.page_a,
                         confidence=m.similarity,
