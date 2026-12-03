@@ -132,7 +132,7 @@ def main():
     audit_parser.add_argument(
         "--pack",
         default=None,
-        help="Path to a scheme pack directory to execute (defaults to built-in generic.demo pack)",
+        help="Path to a scheme pack directory or scheme ID (e.g. 'generic.demo') to execute; omit to use the legacy/default validator",
     )
     audit_parser.add_argument(
         "--ocr-pack",
@@ -191,11 +191,19 @@ def main():
 
         pack_arg = args.pack if args.pack is not None else args.ocr_pack
         loaded_pack = None
+        is_demo_opt_in = False
         if pack_arg is not None:
             from docuready.rules.lint import lint_pack
             from docuready.rules.loader import PackLoadError, load_pack
 
             ocr_pack_path = Path(pack_arg).resolve()
+            if (not ocr_pack_path.exists() or not ocr_pack_path.is_dir()) and "/" not in pack_arg and "\\" not in pack_arg:
+                try:
+                    from docuready.workflow import resolve_scheme_pack_dir
+
+                    ocr_pack_path = resolve_scheme_pack_dir(pack_arg.strip())
+                except (ValueError, FileNotFoundError):
+                    pass
             if not ocr_pack_path.exists() or not ocr_pack_path.is_dir():
                 print(
                     f"Error: OCR pack directory '{pack_arg}' not found.",
@@ -203,7 +211,8 @@ def main():
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
-            lint_res = lint_pack(ocr_pack_path)
+            is_demo_opt_in = pack_arg.strip() == "generic.demo"
+            lint_res = lint_pack(ocr_pack_path, allow_draft=is_demo_opt_in)
             if not lint_res.is_valid:
                 err_details = "; ".join(str(e) for e in lint_res.errors)
                 print(
@@ -224,7 +233,7 @@ def main():
         if args.legacy_validator:
             pipeline = AuditPipeline(use_legacy_validator=True)
         elif loaded_pack is not None:
-            pipeline = AuditPipeline(pack_dir=ocr_pack_path)
+            pipeline = AuditPipeline(pack_dir=ocr_pack_path, allow_draft=is_demo_opt_in)
         else:
             pipeline = AuditPipeline()
         packet_path = Path(args.packet_dir).resolve()

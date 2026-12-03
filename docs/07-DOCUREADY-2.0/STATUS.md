@@ -1,8 +1,8 @@
 # DocuReady 2.0 — Status Tracker
 
-**Last Updated:** 30 November 2026
-**Previous Baseline SHA:** `9e2b4cf84c8cc0b562dad5de317d44ce23da0783` (PR #99)
-**Updated `origin/main` SHA:** `8a4caac54e258c2bbf7170759da154cbcad4e174` (PR #102)
+**Last Updated:** 3 December 2026
+**Previous Baseline SHA:** `865e03c9d0e15eb8e4d7b6acaad26fddd770b8e1` (PR #105)
+**Updated `origin/main` SHA:** `30d2cd5672fd7d3172399b0010c9684e5b1dfa82` (PR #106)
 **Historical Gate Status:** See [../STATUS.md](../STATUS.md) for Loop 1–47 / Gate G0–G5 records.
 
 ---
@@ -17,7 +17,9 @@
 | **Testing & Quality** | Akriti | `feat/t4-2-indic-ocr-evaluation-corpus` | [PR #101](https://github.com/Algoryxz/DocuReady/pull/101) (`merged`, `f85e46a`) | `active` | PR #95 Indic dedup & PR #101 T4.2 Indic OCR evaluation corpus merged; Akriti's full 24-document paired OCR accuracy benchmark remains pending. |
 | **Backend & Doc Intelligence** | Susmita | `feat/backend-susmita` *(proposed)* | — | `ready` | Own `src/docuready/**`, `sidecar/`, `packs/**`, API contracts, extraction/normalization/validation & regression compatibility. |
 | **Frontend & Electron** | Project frontend owner | `feat/frontend-electron` *(proposed)* | — | `ready` | Own `apps/desktop/**`, Evidence Review Workspace, doc nav & finding-panel workflows, backend integration, Windows installer & `site/` download section. |
-| **NIRMAN 6.0 Consolidation (A1–A7)** | Antigravity | `integration/nirman-docuready-consolidation` | [PR #105](https://github.com/Algoryxz/DocuReady/pull/105) (`open`) | `in_progress` | Consolidated A1–A6, A7 Phases 1–3, A8 formal contracts (`INTERFACE_CONTRACTS.md`) & E2E acceptance (`test_a8_contract_and_e2e.py`, `a8_e2e_acceptance.test.ts`), Indic extraction/normalization, PR #105 19-thread CodeRabbit review remediation, isolated Python wheel qualification (`docuready._bundled_packs`), and PyInstaller sidecar qualification (`PyInstaller 6.22.3`, `packaged_sidecar.test.ts` 1/1). **A7 remains `IN PROGRESS`** (live Electron `BrowserWindow` interactive GUI click-through not run locally); **A8 is `COMPLETE`**; **Licensing Gate** (`LICENSING_REVIEW_REPORT.md`) remains `OPEN`. |
+| **NIRMAN 6.0 Consolidation (A1–A7)** | Antigravity | `integration/nirman-docuready-consolidation` | [PR #105](https://github.com/Algoryxz/DocuReady/pull/105) (`merged`, `865e03c`) | `merged` | Merged to `main` (`865e03c`). Consolidated A1–A6, A7 Phases 1–3, A8 formal contracts & E2E acceptance, Indic extraction/normalization, and PyInstaller sidecar qualification. **A7 live interactive Electron GUI acceptance remains `NOT RUN — MANUAL WINDOWS SESSION REQUIRED`** (`docs/release-evidence/A7/A7_ACCEPTANCE_REPORT.md`); **Licensing Gate** (`RELEASE_DECISIONS_REQUIRED.md`) remains `PENDING EXTERNAL APPROVAL`. |
+| **B4/B6/B7 Selective Salvage** | Antigravity | `feat/backend-intelligence-salvage` | [PR #106](https://github.com/Algoryxz/DocuReady/pull/106) (`merged`, `30d2cd5`) | `merged` | Merged to `main` (`30d2cd5`). Added B4 ephemeral duplicate detection, B6 evidence graph, B7 immutable audit history with structured PII redaction, and pre-allocation PDF render pixel budget (`1,123` Python tests passed on `ed3d262`; `23` smoke tests passed on `30d2cd5`). PR #103 closed as superseded. |
+| **`generic.demo` Explicit Opt-In** | Antigravity | `feat/generic-demo-explicit-opt-in` | Pending PR | `in_review` | **Decision: APPROVED & IMPLEMENTED.** Ordinary callers (`AuditPipeline()`, CLI `docuready audit`, sidecar `audit_packet`) retain legacy/default `DocuReadyValidator`; `generic.demo` requires explicit opt-in (`--pack generic.demo`, `scheme_id="generic.demo"`, or `pack_dir` + `allow_draft=True`). Focused suite: `73 passed, 1 warning in 17.72s`. |
 
 ---
 

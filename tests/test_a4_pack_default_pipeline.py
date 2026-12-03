@@ -26,18 +26,23 @@ _SUBHADRA_PACK = _REPO_ROOT / "packs" / "odisha.subhadra"
 _DEMO_PACK = _REPO_ROOT / "packs" / "generic.demo"
 
 
-def test_default_pipeline_selects_pack_execution_engine():
+def test_default_pipeline_selects_legacy_validator_and_explicit_demo_opt_in():
     pipeline = AuditPipeline(as_of=date(2026, 11, 13))
-    assert pipeline.execution_mode == "pack"
-    assert isinstance(pipeline.engine, PackExecutionEngine)
-    assert isinstance(pipeline.validator, PackExecutionEngine)
-    assert pipeline.pack is not None
-    assert pipeline.pack.pack_id == "generic.demo"
+    assert pipeline.execution_mode == "legacy"
+    assert pipeline.engine is None
+    assert isinstance(pipeline.validator, DocuReadyValidator)
+    assert pipeline.pack is None
+
+    demo = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
+    assert demo.execution_mode == "pack"
+    assert isinstance(demo.engine, PackExecutionEngine)
+    assert demo.pack is not None
+    assert demo.pack.pack_id == "generic.demo"
 
 
-def test_default_pipeline_executes_generic_demo_deterministically_with_provenance():
-    p1 = AuditPipeline(as_of=date(2026, 11, 13))
-    p2 = AuditPipeline(as_of=date(2026, 11, 13))
+def test_explicit_demo_pipeline_executes_generic_demo_deterministically_with_provenance():
+    p1 = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
+    p2 = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
 
     res1, docs1 = p1.load_and_audit_packet(str(_PKT_CLEAN), packet_id="PKT_01_CLEAN")
     res2, docs2 = p2.load_and_audit_packet(str(_PKT_CLEAN), packet_id="PKT_01_CLEAN")
@@ -53,7 +58,7 @@ def test_default_pipeline_executes_generic_demo_deterministically_with_provenanc
 
 def test_required_and_optional_document_handling():
     # generic.demo requires mandatory certificates -> missing income_cert produces MISSING
-    demo_pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    demo_pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     res_missing, _ = demo_pipeline.load_and_audit_packet(str(_PKT_MISSING), packet_id="PKT_05_MISSING")
     assert res_missing.overall_status == Readiness.NOT_READY
     assert any(
@@ -70,14 +75,14 @@ def test_required_and_optional_document_handling():
 
 
 def test_insufficient_evidence_produces_review_outcome():
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     res, _ = pipeline.load_and_audit_packet(str(_PKT_AMBIGUOUS), packet_id="PKT_08_AMBIGUOUS")
     assert res.overall_status in (Readiness.NEEDS_CHECKS, Readiness.NOT_READY)
     assert any(f.resolved_status == Status.REVIEW.value for f in res.findings)
 
 
-def test_replacement_reaudit_uses_pack_engine_by_default():
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+def test_replacement_reaudit_uses_pack_engine_when_opted_in():
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     initial_res, initial_docs = pipeline.load_and_audit_packet(
         str(_PKT_DOB_CONFLICT), packet_id="PKT_03_DOB_CONFLICT"
     )
@@ -104,7 +109,7 @@ def test_unsupported_or_invalid_pack_fails_explicitly_without_legacy_fallback(tm
 
 
 def test_engine_exception_never_falls_back_to_legacy_validator():
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     with patch.object(pipeline.engine, "validate_packet", side_effect=RuntimeError("boom")):
         with patch("docuready.rules.validator.DocuReadyValidator.validate_packet") as mock_legacy:
             with pytest.raises(RuntimeError, match="boom"):
@@ -127,15 +132,34 @@ def test_explicit_legacy_mode_and_conflict_rejection():
         AuditPipeline(pack=pack, pack_dir=_SUBHADRA_PACK)
     with pytest.raises(ValueError, match="Conflicting"):
         AuditPipeline(scheme_config=SchemeConfig(), pack=pack)
+    with pytest.raises(ValueError, match="Conflicting"):
+        AuditPipeline(scheme_id="generic.demo", use_legacy_validator=True)
+    with pytest.raises(ValueError, match="Conflicting"):
+        AuditPipeline(scheme_id="generic.demo", pack_dir=_SUBHADRA_PACK)
 
 
-def test_cli_default_uses_pack_engine_and_rejects_conflicting_flags(capsys):
+def test_cli_default_uses_legacy_and_supports_explicit_demo_and_rejects_conflicts(capsys):
+    # Ordinary CLI invocation uses legacy/default validator, not generic.demo
     with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--json"]):
         with pytest.raises(SystemExit):
             cli_main()
     out = capsys.readouterr().out
     payload = json.loads(out)
-    assert payload["scheme_name"] == "generic.demo"
+    assert payload["scheme_name"] != "generic.demo"
+
+    # Explicit --pack generic.demo opts into generic.demo
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "generic.demo", "--json"]):
+        with pytest.raises(SystemExit):
+            cli_main()
+    demo_payload = json.loads(capsys.readouterr().out)
+    assert demo_payload["scheme_name"] == "generic.demo"
+
+    # Explicit non-demo pack still works
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", str(_SUBHADRA_PACK), "--json"]):
+        with pytest.raises(SystemExit):
+            cli_main()
+    sub_payload = json.loads(capsys.readouterr().out)
+    assert sub_payload["scheme_name"] == "odisha.subhadra"
 
     with patch.object(
         sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--legacy-validator", "--pack", str(_SUBHADRA_PACK)]
@@ -146,21 +170,53 @@ def test_cli_default_uses_pack_engine_and_rejects_conflicting_flags(capsys):
     assert "cannot be combined" in capsys.readouterr().err.lower()
 
 
-def test_sidecar_audit_packet_uses_pack_engine_by_default(monkeypatch):
+def test_sidecar_audit_packet_uses_legacy_by_default_and_supports_explicit_demo(monkeypatch):
     from sidecar.docuready_sidecar import PROTOCOL_VERSION, _handle
 
     monkeypatch.setenv("DOCUREADY_WORKSPACE_ROOT", str(_PKT_CLEAN.parent))
-    resp = _handle(
+    resp_default = _handle(
         {
             "protocol": PROTOCOL_VERSION,
             "id": "a4-sidecar-default",
             "method": "audit_packet",
             "params": {
                 "packet_dir": str(_PKT_CLEAN),
-                "packet_id": "SIDECAR_A4",
+                "packet_id": "SIDECAR_DEFAULT",
                 "as_of": "2026-11-13",
             },
         }
     )
-    assert resp["ok"] is True
-    assert resp["result"]["audit"]["scheme_name"] == "generic.demo"
+    assert resp_default["ok"] is True
+    assert resp_default["result"]["audit"]["scheme_name"] != "generic.demo"
+
+    resp_demo = _handle(
+        {
+            "protocol": PROTOCOL_VERSION,
+            "id": "a4-sidecar-demo",
+            "method": "audit_packet",
+            "params": {
+                "packet_dir": str(_PKT_CLEAN),
+                "packet_id": "SIDECAR_DEMO",
+                "as_of": "2026-11-13",
+                "scheme_id": "generic.demo",
+            },
+        }
+    )
+    assert resp_demo["ok"] is True
+    assert resp_demo["result"]["audit"]["scheme_name"] == "generic.demo"
+
+    with pytest.raises(ValueError, match="Conflicting"):
+        _handle(
+            {
+                "protocol": PROTOCOL_VERSION,
+                "id": "a4-sidecar-conflict",
+                "method": "audit_packet",
+                "params": {
+                    "packet_dir": str(_PKT_CLEAN),
+                    "packet_id": "SIDECAR_CONFLICT",
+                    "as_of": "2026-11-13",
+                    "scheme_id": "generic.demo",
+                    "use_legacy_validator": True,
+                },
+            }
+        )

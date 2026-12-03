@@ -370,6 +370,8 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
         scheme_id = params.get("scheme_id")
         use_legacy = bool(params.get("use_legacy_validator", False))
         allow_draft = bool(params.get("allow_draft", False))
+        if use_legacy and (pack_dir is not None or (isinstance(scheme_id, str) and scheme_id.strip())):
+            raise ValueError("Conflicting execution modes: cannot combine use_legacy_validator=True with pack_dir or scheme_id")
         if pack_dir is None and isinstance(scheme_id, str) and scheme_id.strip() and not use_legacy:
             from docuready.workflow import resolve_scheme_pack_dir
 

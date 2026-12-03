@@ -80,22 +80,24 @@ class AuditPipeline:
         pack_dir: Optional[Union[Path, str]] = None,
         allow_draft: bool = False,
         use_legacy_validator: bool = False,
+        scheme_id: Optional[str] = None,
     ):
+        has_scheme_id = isinstance(scheme_id, str) and bool(scheme_id.strip())
         if as_of is not None and audit_date is not None and as_of != audit_date:
             raise ValueError(
                 f"Conflicting as_of ({as_of}) and audit_date ({audit_date}) provided"
             )
-        if use_legacy_validator and (pack is not None or pack_dir is not None):
+        if use_legacy_validator and (pack is not None or pack_dir is not None or has_scheme_id):
             raise ValueError(
-                "Conflicting execution modes: cannot combine use_legacy_validator=True with pack or pack_dir"
+                "Conflicting execution modes: cannot combine use_legacy_validator=True with pack, pack_dir, or scheme_id"
             )
-        if pack is not None and pack_dir is not None:
+        if sum(1 for x in (pack is not None, pack_dir is not None, has_scheme_id) if x) > 1:
             raise ValueError(
-                "Conflicting pack inputs: provide either pack or pack_dir, not both"
+                "Conflicting pack inputs: provide at most one of pack, pack_dir, or scheme_id"
             )
-        if scheme_config is not None and (pack is not None or pack_dir is not None):
+        if scheme_config is not None and (pack is not None or pack_dir is not None or has_scheme_id):
             raise ValueError(
-                "Conflicting execution modes: cannot combine legacy scheme_config with pack or pack_dir"
+                "Conflicting execution modes: cannot combine legacy scheme_config with pack, pack_dir, or scheme_id"
             )
 
         env_as_of = os.environ.get("DOCUREADY_AS_OF")
@@ -115,7 +117,22 @@ class AuditPipeline:
         self.last_evidence_graph: Optional[EvidenceGraph] = None
         self.last_evidence_bundle: Optional[Dict[str, Any]] = None
 
-        if use_legacy_validator or scheme_config is not None:
+        if pack is not None or pack_dir is not None or has_scheme_id:
+            self.execution_mode = "pack"
+            if pack is not None:
+                self.engine = PackExecutionEngine(pack, allow_draft=allow_draft)
+            elif pack_dir is not None:
+                self.engine = PackExecutionEngine(pack_dir, allow_draft=allow_draft)
+            else:
+                from docuready.workflow import resolve_scheme_pack_dir
+
+                sid = str(scheme_id).strip()
+                resolved_dir = resolve_scheme_pack_dir(sid)
+                effective_allow_draft = allow_draft or (sid == "generic.demo")
+                self.engine = PackExecutionEngine(resolved_dir, allow_draft=effective_allow_draft)
+            self.pack = self.engine.pack
+            self.validator = self.engine
+        else:
             if not use_legacy_validator and scheme_config is not None:
                 warnings.warn(
                     "Passing scheme_config without use_legacy_validator=True is deprecated; "
@@ -125,25 +142,11 @@ class AuditPipeline:
                 )
             self.execution_mode = "legacy"
             self.pack = None
-            self.engine: Optional[PackExecutionEngine] = None
-            self.validator: Union[PackExecutionEngine, DocuReadyValidator] = DocuReadyValidator(
+            self.engine = None
+            self.validator = DocuReadyValidator(
                 scheme_config=scheme_config,
                 as_of=self.as_of,
             )
-        else:
-            self.execution_mode = "pack"
-            if pack is not None:
-                self.engine = PackExecutionEngine(pack, allow_draft=allow_draft)
-            elif pack_dir is not None:
-                self.engine = PackExecutionEngine(pack_dir, allow_draft=allow_draft)
-            else:
-                if not _DEFAULT_PACK_DIR.is_dir():
-                    raise PackLoadError(
-                        f"Default scheme pack directory not found: {_DEFAULT_PACK_DIR}"
-                    )
-                self.engine = PackExecutionEngine(_DEFAULT_PACK_DIR, allow_draft=True)
-            self.pack = self.engine.pack
-            self.validator = self.engine
 
     def load_and_audit_packet(
         self,

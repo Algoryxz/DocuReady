@@ -171,3 +171,35 @@
    - Enable `delete_branch_on_merge = true` on `Algoryxz/DocuReady` once the current backlog is reviewed.
    - Run `git fetch --prune` periodically in local clones after merged branches are deleted remotely.
    - Require new feature/salvage branches to branch directly from `origin/main` rather than stacking onto long-lived unmerged feature branches.
+
+---
+
+## 6. Post-PR #106 Executed Branch Cleanup (`main` @ `30d2cd5672fd7d3172399b0010c9684e5b1dfa82`)
+
+- **PR #106 (`feat/backend-intelligence-salvage`, `ed3d262`):** Merged into `main` at `30d2cd5672fd7d3172399b0010c9684e5b1dfa82`.
+- **PR #103 (`feat/backend-intel-and-a7-lifecycle`):** Closed as superseded (not merged).
+- **Open PRs:** `0`.
+
+### Before / After Branch Inventory
+
+| Metric | Before | After |
+|---|---:|---:|
+| Remote branches | 42 | 6 |
+| Local branches | 12 | 2 |
+| Remote-tracking branch refs | 42 | 6 |
+| Preserved unique/default remote branches | 6 | 6 |
+| Safely deleted remote branches | 0 | 36 |
+| Safely deleted local branches (`git branch -d`) | 0 | 10 |
+| Worktrees | 2 | 2 |
+
+### Deleted Remote Branches (36)
+- **34 Category B (merged into `main`):** `backend/document-intelligence-hardening`, `docs/docuready-2.0-kickoff-baseline`, `docs/post-g2-merge-governance-accuracy`, `docs/post-merge-pr90-status-reconciliation`, `docs/post-merge-t3.3-governance-reconciliation`, `docs/post-pr72-pr73-final-mainline-reconciliation`, `docs/post-pr87-pr88-status-reconciliation`, `docs/t3.2-acceptance-evidence-wording-followup`, `docs/t3.2-formal-acceptance-reconciliation`, `feat/T4.2-indic-ocr-numerals`, `feat/electron-desktop-foundation`, `feat/loop5-independent-validation-and-demo`, `feat/loop6-release-integrity-and-reproducibility`, `feat/t4-2-indic-ocr-evaluation-corpus`, `fix/T2.4-classification-hardening`, `fix/T2.4-post-merge-hardening`, `fix/T3.3-aadhaar-and-field-present-safety`, `fix/T4.2-indic-candidate-dedup`, `fix/T4.2-indic-extraction-remediation`, `fix/ci-memory-stability-docuready-2`, `fix/ci-verification-stabilisation`, `fix/final-ocr-benchmark-review`, `fix/github-actions-green`, `fix/loop03-memory-test-validity`, `fix/ocr-cache-identity-and-manifest-type`, `fix/ocr-tessdata-and-benchmark-integrity`, `fix/windows-release-qualification-post-pr81`, `integration/nirman-docuready-consolidation`, `sync/repository-consolidation`, `task/T2.4-slot-validation`, `task/T3.1-pack-schema-loader-lint`, `task/T3.2-primitives-generic-demo-port`, `task/T3.2.1-post-merge-safety-equivalence`, `task/T3.3-odisha-subhadra-pack`.
+- **1 Category C (superseded):** `fix/windows-exe-startup-and-ci` (superseded by PR #105 on `main`).
+- **1 Newly Merged (PR #106):** `feat/backend-intelligence-salvage` (`ed3d262`, merged into `30d2cd5`).
+
+### Deleted Local Branches (10 via `git branch -d`)
+`docs/post-merge-t3.3-governance-reconciliation`, `feat/backend-intelligence-salvage`, `fix/T3.3-aadhaar-and-field-present-safety`, `fix/ci-memory-stability-docuready-2`, `fix/ci-verification-stabilisation`, `fix/final-ocr-benchmark-review`, `fix/ocr-cache-identity-and-manifest-type`, `fix/ocr-tessdata-and-benchmark-integrity`, `integration/nirman-docuready-consolidation`, `task/T3.3-odisha-subhadra-pack`.
+
+### Preserved Remote Branches (6) & Local Branches (2)
+- **Remote (6):** `main`, `feat/backend-intel-and-a7-lifecycle`, `feat/document-check-modes-and-scheme-catalogue`, `research/puredocbench-indicdlp-refresh`, `task/loop33-ocr-raster-pixel-budget`, `loop-01-osd-performance-analysis`.
+- **Local (2):** `main` (`30d2cd5`), `fix/loop03-memory-test-validity` (`9f57bb8`, checked out in preserved sibling worktree `C:\Users\AYUSH\OneDrive\Desktop\DocuReady`).

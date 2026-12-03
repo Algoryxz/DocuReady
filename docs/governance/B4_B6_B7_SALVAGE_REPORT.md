@@ -152,6 +152,9 @@
 
 ---
 
-## 7. PR #103 Disposition
+## 7. PR #103 & Post-Merge Disposition
 
-Keep PR #103 open as a draft until PR #106 is reviewed and merged, then close PR #103 as superseded with a comment linking PR #106.
+- **PR #106 (`ed3d262`):** Merged into `main` at `30d2cd5672fd7d3172399b0010c9684e5b1dfa82`.
+- **PR #103 (`0efb8d12`):** Closed as superseded (not merged).
+- **Post-Merge Smoke (`30d2cd5`):** `pytest tests/test_b4_b6_b7_salvage.py tests/test_golden_baseline.py -q` — **23 passed, 1 warning in 6.95s**; `GOLDEN_BASELINE.json` SHA-256 unchanged (`E8FB1A6B842A47089937777133DE79E1E7F704BEE591D5B4471A1A90BC8C5FA9`).
+- **Branch Cleanup:** Safely deleted 36 merged/superseded remote branches (`42 -> 6` retained: `main`, `feat/backend-intel-and-a7-lifecycle`, `feat/document-check-modes-and-scheme-catalogue`, `research/puredocbench-indicdlp-refresh`, `task/loop33-ocr-raster-pixel-budget`, `loop-01-osd-performance-analysis`) and 10 merged local branches (`12 -> 2`).
