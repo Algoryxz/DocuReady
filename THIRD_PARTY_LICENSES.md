@@ -35,10 +35,11 @@ The third-party components included in DocuReady or its binary distribution fall
 ### Licensing Terms & Copyleft Implications
 Under Section 5 and 6 of AGPLv3, if an application links or combines with PyMuPDF and conveys the resulting work to third parties, the entire combined work must generally be licensed under AGPLv3, and source code must be made available to all recipients (and network users under Section 13).
 
-### DocuReady Compliance Status:
-1. **Source Code Availability:** DocuReady is completely open-source and hosted publicly on GitHub at `https://github.com/Algoryxz/DocuReady` under Apache 2.0.
-2. **Process Boundary Isolation:** In the desktop architecture, PyMuPDF runs inside the independent `docuready_sidecar.exe` process, communicating with the Electron desktop shell exclusively over stdio JSON-RPC.
-3. **Enterprise Copyleft Consideration:** While DocuReady's own source code is open, downstream corporate users who embed DocuReady into proprietary systems may face copyleft obligations under AGPLv3. See `LICENSING_DECISION.md` for a complete evaluation of the PDFium alternative.
+### DocuReady Licensing Status (OPEN — Public Binary Distribution Blocked):
+1. **Source Code Availability:** DocuReady-authored source code is hosted publicly on GitHub at `https://github.com/Algoryxz/DocuReady` under `Apache-2.0`. Hosting source code under Apache-2.0 does **not** relicense bundled AGPLv3 components (`pymupdf==2.1` / MuPDF) or automatically satisfy AGPLv3 corresponding-source obligations for a combined binary distribution.
+2. **Process Boundary Isolation:** In the desktop architecture, PyMuPDF runs inside `docuready_sidecar.exe` and communicates with Electron over stdio JSON-RPC. A separate process boundary does **not** automatically avoid AGPLv3 obligations.
+3. **PDFium Status:** `PdfiumPageBackend.get_words()` currently raises `NotImplementedError`; PDFium is **not** a working drop-in replacement today.
+4. **Pending External Legal/Owner Decision:** Public binary distribution remains **BLOCKED** pending qualified legal review and owner selection of Option A (Artifex commercial OEM license), Option B (AGPLv3-compliant combined distribution), or Option C (completing PDFium extraction parity). See `LICENSING_DECISION.md` and `OWNER_DECISIONS_REQUIRED.md`.
 
 ---
 
