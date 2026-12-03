@@ -199,18 +199,23 @@ def main():
 
             raw_selector = pack_arg.strip()
             ocr_pack_path = None
-            is_bare_selector = (
-                bool(raw_selector)
+            is_bare_scheme_id = (
+                args.pack is not None
+                and bool(raw_selector)
                 and "/" not in raw_selector
                 and "\\" not in raw_selector
                 and not Path(raw_selector).is_absolute()
             )
-            if is_bare_selector:
+            if is_bare_scheme_id:
                 try:
                     ocr_pack_path = resolve_scheme_pack_dir(raw_selector).resolve()
-                except (ValueError, FileNotFoundError):
-                    ocr_pack_path = None
-            if ocr_pack_path is None:
+                except (ValueError, FileNotFoundError) as exc:
+                    print(
+                        f"Error: Unknown scheme pack '{pack_arg}': {exc}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(int(ExitCode.USAGE_ERROR))
+            else:
                 ocr_pack_path = Path(raw_selector).resolve()
 
             if not ocr_pack_path.exists() or not ocr_pack_path.is_dir():
