@@ -14,7 +14,7 @@ from docuready.normalize.normalizer import (
     compare_names, parse_and_normalize_date, normalize_cert_number,
     validate_ifsc_code, compare_amounts, compare_dates, compare_identifiers
 )
-from docuready.domain.enums import MatchGrade, MaxSeverity
+from docuready.domain.enums import MatchGrade, MaxSeverity, Raw, ReasonCode, Status
 from docuready.outcome.safety_layer import DecisionSafetyLayer
 from docuready.rules.slot_validator import validate_packet_slots
 
@@ -85,6 +85,7 @@ class DocuReadyValidator:
         audit_date: Optional[date] = None,
         as_of: Optional[date] = None,
         timestamp: Optional[str] = None,
+        duplicate_slots: Optional[Dict[DocumentType, List[str]]] = None,
     ) -> AuditResult:
         if as_of is not None and audit_date is not None and as_of != audit_date:
             raise ValueError(
@@ -891,35 +892,34 @@ class DocuReadyValidator:
 
             # Check scheme-specific reservation cutoff policy
             if (is_sc or is_st) and self.scheme.sc_st_cutoff_policy == "PASS_ONLY":
-                # MoSJE / MoTA Post-Matric: Clause 5.2 - Eligible upon qualifying pass without cutoff
+                # Eligible upon qualifying pass without cutoff; keep outward text free of category/marks disclosure
                 findings.append(Finding(
                     rule_id="RULE-MRK-RELAX-PASS",
-                    rule_name="Academic Eligibility Compliance (SC/ST Qualifying Pass)",
+                    rule_name="Academic Eligibility Exception",
                     status=FindingStatus.PASS,
                     severity=Severity.INFO,
                     penalty=0,
                     field="MERIT_PERCENTAGE",
                     documents_involved=[DocumentType.MARKSHEET.value],
-                    message=f"Candidate percentage ({pct_val}%) satisfies scheme criteria: under Clause 5.2 of Post-Matric Guidelines, SC/ST candidates are exempt from minimum percentage cutoffs upon passing the qualifying examination.",
+                    message="Candidate is exempt from minimum percentage cutoffs under the configured scheme eligibility policy upon passing the qualifying examination.",
                     evidence=ev_pct,
                     remediation="No action required.",
-                    statutory_reference="Centrally Sponsored Post-Matric Scholarship Scheme Guidelines (MoSJE/MoTA) Clause 5.2"
+                    statutory_reference="OSSP Guidelines 2024-25, Clause 5.2"
                 ))
             elif (is_sc or is_st) and self.scheme.sc_st_cutoff_policy == "RELAXED_50":
-                # Medhabruti rule: 50% for SC/ST vs 60% for General
                 if pct_val >= 50.0:
                     findings.append(Finding(
                         rule_id="RULE-MRK-RELAX-PASS",
-                        rule_name="Academic Cutoff Compliance (SC/ST Relaxed Cutoff)",
+                        rule_name="Academic Eligibility Exception (Relaxed Threshold)",
                         status=FindingStatus.PASS,
                         severity=Severity.INFO,
                         penalty=0,
                         field="MERIT_PERCENTAGE",
                         documents_involved=[DocumentType.MARKSHEET.value],
-                        message=f"Candidate percentage ({pct_val}%) satisfies relaxed SC/ST cutoff (50.0%).",
+                        message="Candidate satisfies scheme academic criteria under a relaxed academic eligibility exemption in the configured scheme policy.",
                         evidence=ev_pct,
                         remediation="No action required.",
-                        statutory_reference="Medhabruti Guidelines 2024-25, Clause 4.1"
+                        statutory_reference="Configured Scheme Academic Eligibility Policy"
                     ))
                 else:
                     findings.append(Finding(
@@ -967,6 +967,46 @@ class DocuReadyValidator:
                         remediation="No action required.",
                         statutory_reference="Scheme Academic Criteria Notification"
                     ))
+
+        if duplicate_slots:
+            for dup_dt, dup_files in sorted(
+                duplicate_slots.items(),
+                key=lambda kv: kv[0].value if hasattr(kv[0], "value") else str(kv[0]),
+            ):
+                if len(dup_files) > 1:
+                    dup_finding = Finding(
+                        rule_id="RULE-SLOT-DUP",
+                        rule_name="Duplicate Document Slot Upload",
+                        status=FindingStatus.REVIEW,
+                        severity=Severity.REVIEW,
+                        penalty=10,
+                        field="DOCUMENT_SLOT",
+                        documents_involved=[dup_dt.value],
+                        message=(
+                            f"Multiple documents ({', '.join(dup_files)}) mapped to slot "
+                            f"'{dup_dt.value}'. Manual review required to confirm which document is authoritative."
+                        ),
+                        evidence=[
+                            EvidenceProvenance(
+                                document_type=dup_dt.value,
+                                file_name=fname,
+                                raw_snippet=f"[DUPLICATE CANDIDATE FOR SLOT '{dup_dt.value}']",
+                                extracted_field="DOCUMENT_SLOT",
+                                page_number=None,
+                            )
+                            for fname in dup_files
+                        ],
+                        remediation=f"Remove duplicate or conflicting files for '{dup_dt.value}' and retain only the valid document.",
+                        statutory_reference="NSP Upload Guidelines & Document Slot Standards",
+                        match_grade=MatchGrade.AMBIGUOUS,
+                    )
+                    dup_finding.set_resolution(
+                        raw=Raw.INDETERMINATE,
+                        status=Status.REVIEW,
+                        reason_code=ReasonCode.EVIDENCE_UNCERTAIN.value,
+                        match_grade=MatchGrade.AMBIGUOUS,
+                    )
+                    findings.append(dup_finding)
 
         # ----------------- INDEPENDENT DECISION SAFETY LAYER -----------------
         findings = self.safety_layer.audit_findings(

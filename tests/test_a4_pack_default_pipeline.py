@@ -249,3 +249,212 @@ def test_cli_bare_generic_demo_ignores_rogue_cwd_dir_and_explicit_rogue_path_can
             cli_main()
         assert exc.value.code == int(ExitCode.USAGE_ERROR)
     assert "draft" in capsys.readouterr().err.lower()
+
+
+def _copy_active_pack(dst_dir: Path, pack_id: str = "local.test.pack") -> Path:
+    import shutil
+
+    shutil.copytree(_SUBHADRA_PACK, dst_dir)
+    for fname in ("pack.yaml", "sources.yaml"):
+        fpath = dst_dir / fname
+        if fpath.exists():
+            fpath.write_text(
+                fpath.read_text(encoding="utf-8").replace("odisha.subhadra", pack_id),
+                encoding="utf-8",
+            )
+    return dst_dir
+
+
+def test_cli_pack_dot_dotdot_relative_unknown_and_ocr_pack_selectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    parent_pack = _copy_active_pack(tmp_path / "parent", pack_id="parent.dotdot.pack")
+    sub_dir = parent_pack / "subdir"
+    _copy_active_pack(sub_dir, pack_id="cwd.dot.pack")
+    _copy_active_pack(sub_dir / "relpack", pack_id="rel.path.pack")
+    _copy_active_pack(sub_dir / "unknown.scheme", pack_id="unknown.scheme")
+
+    monkeypatch.chdir(sub_dir)
+
+    for selector, expected_scheme in [
+        (".", "cwd.dot.pack"),
+        ("..", "parent.dotdot.pack"),
+        ("./relpack", "rel.path.pack"),
+    ]:
+        with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", selector, "--json"]):
+            with pytest.raises(SystemExit) as exc:
+                cli_main()
+            assert exc.value.code != int(ExitCode.USAGE_ERROR)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["scheme_name"] == expected_scheme
+
+    # Unknown bare scheme ID must fail even if a directory with that name exists in CWD
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "unknown.scheme", "--json"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main()
+        assert exc.value.code == int(ExitCode.USAGE_ERROR)
+    assert "unknown" in capsys.readouterr().err.lower()
+
+    # --ocr-pack remains path-only and loads the CWD directory
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--ocr-pack", "unknown.scheme", "--json"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main()
+        assert exc.value.code != int(ExitCode.USAGE_ERROR)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["scheme_name"] == "unknown.scheme"
+
+
+def test_scheme_id_rejects_mismatched_manifest_before_draft_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import shutil
+    from sidecar.docuready_sidecar import PROTOCOL_VERSION, _handle
+
+    tampered_dir = tmp_path / "generic.demo"
+    shutil.copytree(_DEMO_PACK, tampered_dir)
+    for fname in ("pack.yaml", "sources.yaml"):
+        fpath = tampered_dir / fname
+        if fpath.exists():
+            fpath.write_text(
+                fpath.read_text(encoding="utf-8").replace("generic.demo", "tampered.draft"),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr("docuready.workflow.resolve_scheme_pack_dir", lambda sid: tampered_dir)
+    monkeypatch.setenv("DOCUREADY_WORKSPACE_ROOT", str(_REPO_ROOT / "synthetic_data"))
+
+    with pytest.raises(PackLoadError, match="does not match"):
+        AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
+
+    with pytest.raises(PackLoadError, match="does not match"):
+        _handle(
+            {
+                "protocol": PROTOCOL_VERSION,
+                "id": "tampered-demo",
+                "method": "audit_packet",
+                "params": {
+                    "packet_dir": str(_PKT_CLEAN),
+                    "scheme_id": "generic.demo",
+                    "as_of": "2026-11-13",
+                },
+            }
+        )
+
+
+def test_legacy_mode_duplicate_slot_initial_replacement_and_redaction(tmp_path: Path):
+    import shutil
+    from docuready.report.exporter import generate_readiness_summary_markdown
+    from docuready.report.redact import redact_audit_result_dict
+
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    assert pipeline.execution_mode == "legacy"
+
+    # Normal single-file legacy packet does not emit RULE-SLOT-DUP
+    clean_res, _ = pipeline.load_and_audit_packet(str(_PKT_CLEAN), packet_id="PKT_CLEAN")
+    assert not any(f.rule_id == "RULE-SLOT-DUP" for f in clean_res.findings)
+
+    # Multi-file slot packet emits RULE-SLOT-DUP in legacy mode
+    dup_pkt = tmp_path / "pkt_dup"
+    shutil.copytree(_PKT_CLEAN, dup_pkt)
+    income_src = next(dup_pkt.glob("*income*.pdf"))
+    shutil.copy2(income_src, dup_pkt / "ramesh_income_dup.pdf")
+
+    dup_res, dup_docs = pipeline.load_and_audit_packet(str(dup_pkt), packet_id="PKT_DUP")
+    slot_dup = [f for f in dup_res.findings if f.rule_id == "RULE-SLOT-DUP"]
+    assert len(slot_dup) == 1
+    assert slot_dup[0].status == Status.REVIEW
+    assert "ramesh_income_dup.pdf" in slot_dup[0].message
+    assert dup_res.overall_status == Readiness.NEEDS_CHECKS
+
+    redacted_dict = redact_audit_result_dict(dup_res.to_public_dict())
+    redacted_json = json.dumps(redacted_dict)
+    redacted_md = generate_readiness_summary_markdown(dup_res, redact=True)
+    assert "RULE-SLOT-DUP" in redacted_json
+    assert "RULE-SLOT-DUP" in redacted_md
+    assert "ramesh_income_dup.pdf" not in redacted_json
+    assert "ramesh_income_dup.pdf" not in redacted_md
+
+    # Clearing the duplicate slot during replacement removes RULE-SLOT-DUP
+    re_res, re_docs = pipeline.replace_document_and_reaudit(
+        current_docs=dup_docs,
+        replacement_file_path=str(income_src),
+        doc_type=DocumentType.INCOME_CERT,
+        packet_id="PKT_DUP",
+        duplicate_slots={},
+    )
+    assert not any(f.rule_id == "RULE-SLOT-DUP" for f in re_res.findings)
+
+    # Replacement can also surface a new duplicate slot in legacy mode
+    re_dup_res, _ = pipeline.replace_document_and_reaudit(
+        current_docs=re_docs,
+        replacement_file_path=str(income_src),
+        doc_type=DocumentType.INCOME_CERT,
+        packet_id="PKT_DUP",
+        duplicate_slots={DocumentType.RESIDENCE_CERT: ["res_a.pdf", "res_b.pdf"]},
+    )
+    re_slot_dup = [f for f in re_dup_res.findings if f.rule_id == "RULE-SLOT-DUP"]
+    assert len(re_slot_dup) == 1
+    assert "res_a.pdf" in re_slot_dup[0].message
+
+
+def test_rule_mrk_relax_pass_redacts_category_and_exact_marks():
+    from docuready.domain.enums import Raw
+    from docuready.domain.models import ExtractedDocument, ExtractedField
+    from docuready.report.exporter import generate_readiness_summary_markdown
+    from docuready.report.redact import redact_audit_result_dict
+
+    for min_pct, pct_val, policy, expected_status in [
+        (50.0, 42.5, "PASS_ONLY", Status.NOT_APPLICABLE),
+        (60.0, 54.0, "RELAXED_50", Status.PASS),
+    ]:
+        validator = DocuReadyValidator(
+            SchemeConfig(
+                name="Odisha Post-Matric Scholarship",
+                min_academic_percentage=min_pct,
+                sc_st_cutoff_policy=policy,
+            )
+        )
+        docs = {
+            DocumentType.APPLICATION_FORM: ExtractedDocument(
+                doc_type=DocumentType.APPLICATION_FORM,
+                file_path="app.pdf",
+                fields={
+                    "applicant_name": ExtractedField(field_name="applicant_name", raw_value="SMRUTI"),
+                    "caste_category": ExtractedField(
+                        field_name="caste_category",
+                        raw_value="SCHEDULED CASTE (SC)",
+                        normalized_value="SCHEDULED CASTE (SC)",
+                    ),
+                },
+            ),
+            DocumentType.MARKSHEET: ExtractedDocument(
+                doc_type=DocumentType.MARKSHEET,
+                file_path="mark.pdf",
+                fields={
+                    "applicant_name": ExtractedField(field_name="applicant_name", raw_value="SMRUTI"),
+                    "dob": ExtractedField(field_name="dob", raw_value="14/05/2003", normalized_value="2003-05-14"),
+                    "percentage": ExtractedField(
+                        field_name="percentage",
+                        raw_value=f"{pct_val}%",
+                        normalized_value=pct_val,
+                    ),
+                },
+            ),
+        }
+        res = validator.validate_packet("TEST_PRIVACY_EXEMPT", docs)
+        relax = [f for f in res.findings if f.rule_id == "RULE-MRK-RELAX-PASS"]
+        assert len(relax) == 1
+        assert relax[0].status == expected_status
+        if policy == "PASS_ONLY":
+            assert relax[0].raw_result == Raw.EXEMPT
+            assert relax[0].reason_code == "EXEMPT:CATEGORY_EXEMPTION"
+
+        redacted_dict = redact_audit_result_dict(res.to_public_dict())
+        redacted_finding = next(f for f in redacted_dict["findings"] if f["rule_id"] == "RULE-MRK-RELAX-PASS")
+        finding_blob = json.dumps(redacted_finding).upper()
+        md = generate_readiness_summary_markdown(res, redact=True).upper()
+        for sensitive in ("SC/ST", "SCHEDULED CASTE", f"{pct_val}%"):
+            assert sensitive not in finding_blob
+            assert sensitive not in md
+        assert " SC " not in finding_blob and "(SC)" not in finding_blob
+        assert " ST " not in finding_blob and "(ST)" not in finding_blob

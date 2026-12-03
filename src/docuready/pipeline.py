@@ -124,11 +124,17 @@ class AuditPipeline:
             elif pack_dir is not None:
                 self.engine = PackExecutionEngine(pack_dir, allow_draft=allow_draft)
             else:
+                from docuready.rules.loader import load_pack
                 from docuready.workflow import resolve_scheme_pack_dir
 
                 sid = str(scheme_id).strip()
                 resolved_dir = resolve_scheme_pack_dir(sid)
-                effective_allow_draft = allow_draft or (sid == "generic.demo")
+                manifest, _ = load_pack(resolved_dir)
+                if manifest.pack_id != sid:
+                    raise PackLoadError(
+                        f"Scheme manifest pack_id '{manifest.pack_id}' does not match requested scheme_id '{sid}'."
+                    )
+                effective_allow_draft = allow_draft or (manifest.pack_id == "generic.demo" and sid == "generic.demo")
                 self.engine = PackExecutionEngine(resolved_dir, allow_draft=effective_allow_draft)
             self.pack = self.engine.pack
             self.validator = self.engine
@@ -222,7 +228,11 @@ class AuditPipeline:
             )
         else:
             audit_result = self.validator.validate_packet(
-                pid, extracted_docs, as_of=effective_as_of, timestamp=generation_ts
+                pid,
+                extracted_docs,
+                as_of=effective_as_of,
+                timestamp=generation_ts,
+                duplicate_slots=duplicate_slots or None,
             )
 
         if cancel_check is not None and cancel_check():
@@ -424,7 +434,11 @@ class AuditPipeline:
             )
         else:
             audit_result = self.validator.validate_packet(
-                packet_id, new_docs, as_of=effective_as_of, timestamp=generation_ts
+                packet_id,
+                new_docs,
+                as_of=effective_as_of,
+                timestamp=generation_ts,
+                duplicate_slots=effective_duplicates or None,
             )
 
         if cancel_check is not None and cancel_check():

@@ -372,12 +372,11 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
         allow_draft = bool(params.get("allow_draft", False))
         if use_legacy and (pack_dir is not None or (isinstance(scheme_id, str) and scheme_id.strip())):
             raise ValueError("Conflicting execution modes: cannot combine use_legacy_validator=True with pack_dir or scheme_id")
-        if pack_dir is None and isinstance(scheme_id, str) and scheme_id.strip() and not use_legacy:
-            from docuready.workflow import resolve_scheme_pack_dir
-
-            pack_dir = resolve_scheme_pack_dir(scheme_id.strip())
-            if scheme_id.strip() == "generic.demo":
-                allow_draft = True
+        effective_scheme_id = (
+            scheme_id.strip()
+            if pack_dir is None and isinstance(scheme_id, str) and scheme_id.strip() and not use_legacy
+            else None
+        )
         from docuready.pipeline import AuditPipeline
         from docuready.report.redact import redact_audit_result_dict
 
@@ -386,6 +385,7 @@ def _handle(request: dict[str, Any], cancel_check: Optional[Callable[[], bool]] 
             pack_dir=pack_dir,
             allow_draft=allow_draft,
             use_legacy_validator=use_legacy,
+            scheme_id=effective_scheme_id,
         )
 
         # Stage 2: Extraction

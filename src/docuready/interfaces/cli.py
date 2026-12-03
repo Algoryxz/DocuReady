@@ -132,7 +132,7 @@ def main():
     audit_parser.add_argument(
         "--pack",
         default=None,
-        help="Path to a scheme pack directory or scheme ID (e.g. 'generic.demo') to execute; omit to use the legacy/default validator",
+        help="Installed scheme ID (e.g. 'generic.demo') or explicit filesystem path (e.g. './my-pack', '.'); omit to use the legacy/default validator",
     )
     audit_parser.add_argument(
         "--ocr-pack",
@@ -202,6 +202,7 @@ def main():
             is_bare_scheme_id = (
                 args.pack is not None
                 and bool(raw_selector)
+                and raw_selector not in (".", "..")
                 and "/" not in raw_selector
                 and "\\" not in raw_selector
                 and not Path(raw_selector).is_absolute()
