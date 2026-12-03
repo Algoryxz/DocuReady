@@ -338,12 +338,12 @@ class AuditPipeline:
         ingested_docs: Optional[List[ExtractedDocument]] = None,
     ) -> _AuditedDocuments:
         ingested_copy = list(ingested_docs) if ingested_docs is not None else list(docs.values())
-        if self.execution_mode != "legacy":
-            self._last_duplicate_slots.pop(pid, None)
-            self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
-            while len(self._last_duplicate_slots) > _MAX_CACHED_PACKETS:
-                self._last_duplicate_slots.popitem(last=False)
+        self._last_duplicate_slots.pop(pid, None)
+        self._last_duplicate_slots[pid] = {k: list(v) for k, v in duplicate_slots.items()}
+        while len(self._last_duplicate_slots) > _MAX_CACHED_PACKETS:
+            self._last_duplicate_slots.popitem(last=False)
 
+        if self.execution_mode != "legacy":
             self._last_ingested_docs.pop(pid, None)
             self._last_ingested_docs[pid] = ingested_copy
             while len(self._last_ingested_docs) > _MAX_CACHED_PACKETS:

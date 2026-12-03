@@ -250,6 +250,13 @@ def main():
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
+            if is_bare_scheme_id and loaded_pack.pack_id != raw_selector:
+                print(
+                    f"Error: Scheme manifest pack_id '{loaded_pack.pack_id}' does not match requested scheme '{raw_selector}'.",
+                    file=sys.stderr,
+                )
+                sys.exit(int(ExitCode.USAGE_ERROR))
+
             is_demo_opt_in = is_demo_opt_in and loaded_pack.pack_id == "generic.demo"
 
         if args.legacy_validator:

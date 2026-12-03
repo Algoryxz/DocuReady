@@ -374,6 +374,20 @@ def test_legacy_mode_duplicate_slot_initial_replacement_and_redaction(tmp_path: 
     assert "ramesh_income_dup.pdf" not in redacted_json
     assert "ramesh_income_dup.pdf" not in redacted_md
 
+    # Legacy mode retains _last_duplicate_slots across plain dict + source_packet_id,
+    # while keeping _last_ingested_docs restricted to pack mode.
+    assert not pipeline._last_ingested_docs
+    plain_docs = dict(dup_docs)
+    caste_src = next(dup_pkt.glob("*caste*.pdf"))
+    plain_re_res, _ = pipeline.replace_document_and_reaudit(
+        current_docs=plain_docs,
+        replacement_file_path=str(caste_src),
+        doc_type=DocumentType.CASTE_CERT,
+        packet_id="PKT_DUP_REAUDIT",
+        source_packet_id="PKT_DUP",
+    )
+    assert any(f.rule_id == "RULE-SLOT-DUP" for f in plain_re_res.findings)
+
     # Clearing the duplicate slot during replacement removes RULE-SLOT-DUP
     re_res, re_docs = pipeline.replace_document_and_reaudit(
         current_docs=dup_docs,
@@ -458,3 +472,29 @@ def test_rule_mrk_relax_pass_redacts_category_and_exact_marks():
             assert sensitive not in md
         assert " SC " not in finding_blob and "(SC)" not in finding_blob
         assert " ST " not in finding_blob and "(ST)" not in finding_blob
+
+
+def test_cli_bare_scheme_id_rejects_mismatched_manifest_pack_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    scheme_dir = _copy_active_pack(tmp_path / "example.scheme", pack_id="other.scheme")
+    monkeypatch.setattr(
+        "docuready.workflow.resolve_scheme_pack_dir",
+        lambda sid: scheme_dir if sid == "example.scheme" else tmp_path / sid,
+    )
+
+    # Bare scheme selector must reject mismatched manifest pack_id
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "example.scheme", "--json"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main()
+        assert exc.value.code == int(ExitCode.USAGE_ERROR)
+    assert "does not match" in capsys.readouterr().err.lower()
+
+    # Filesystem path selector remains independent of directory name
+    monkeypatch.chdir(tmp_path)
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "./example.scheme", "--json"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main()
+        assert exc.value.code != int(ExitCode.USAGE_ERROR)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["scheme_name"] == "other.scheme"

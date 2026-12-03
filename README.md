@@ -118,7 +118,7 @@ In addition to programmatic rules, DocuReady supports declarative YAML-based Sch
 - **Safe Loader & Schema (`src/docuready/rules/schema.py`, `src/docuready/rules/loader.py`):** Enforces strict types, parameter schemas, and statutory citations.
 - **Pack Linter CLI (`docuready-lint`):** Validates scheme pack definitions and sources before runtime execution.
 - **Explicit Demo Opt-In:** `packs/generic.demo/` (`status: draft`) requires explicit opt-in (`docuready audit <dir> --pack generic.demo` or `AuditPipeline(scheme_id="generic.demo")`); ordinary callers without an explicit pack selection retain legacy/default validation.
-- **CLI `--pack` Selector Contract:** Bare identifiers (e.g., `--pack generic.demo`) resolve strictly against installed schemes and fail if unknown; `.`, `..`, and path-like selectors (with `/` or `\`, e.g., `--pack .`, `--pack ./my-pack`), as well as `--ocr-pack <path>`, are treated as filesystem pack directories (never inheriting `generic.demo` draft opt-in).
+- **CLI `--pack` Selector Contract:** Bare identifiers (e.g., `--pack generic.demo`) resolve strictly against installed schemes, verify that the loaded manifest `pack_id` matches the requested selector, and fail if unknown. `.`, `..`, and path-like selectors (with `/` or `\`, e.g., `--pack .`, `--pack ./my-pack`), as well as the path-only `--ocr-pack <path>`, are treated as filesystem pack directories. Arbitrary filesystem pack directories do not receive draft permission; a filesystem selector (`--pack <path>` or `--ocr-pack <path>`) resolving to the trusted installed `generic.demo` directory receives draft permission only when the loaded manifest declares `pack_id: generic.demo`.
 
 ---
 
