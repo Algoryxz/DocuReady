@@ -36,7 +36,7 @@ Run the following steps in a **logged-in interactive Windows desktop session** u
 
 1. **Prepare synthetic PDFs** (e.g., `aadhaar_v1.pdf`, `income_cert_v1.pdf`, `income_cert_v2.pdf`, and a multi-page complex synthetic PDF for cancellation) with fictional details (e.g., `Aarav Test Sharma`, `9999 8888 7777`).
 2. **Launch & Inspect (Step 1):**
-   - Double-click or run `C:\Users\AYUSH\OneDrive\Desktop\DocuReady-consolidation\apps\desktop\out\DocuReady-win32-x64\DocuReady.exe`.
+   - Download and extract/install the post-merge Windows CI release candidate (`docuready-windows-qualification-102` from run [47177942347](https://github.com/Algoryxz/DocuReady/actions/runs/47177942347)), or build from current `main` (`5e13a60`), and launch `DocuReady.exe`. Do **not** use the pre-policy `865e03c` local executable.
    - Confirm the `DocuReady — Document Readiness Linter` window renders.
    - Open Diagnostics / check the sidebar footer (`Python Engine Online · v0.1.0 · Python 3.14.7 · pymupdf`) and save screenshot `docs/release-evidence/A7/01_launch.png`.
 3. **Upload & Initial Audit (Step 2):**

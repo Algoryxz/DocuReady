@@ -59,4 +59,4 @@ The `.github/workflows/windows-release-qualification.yml` workflow builds and qu
 - `DocuReady-0.1.0-Setup.exe` (Squirrel Windows installer)
 - `DocuReady-win32-x64-0.1.0.zip` (Portable Windows x64 archive)
 
-Both artifacts bundle the standalone `docuready_sidecar.exe`, Tesseract OCR runtime (`eng`, `osd`, `hin`, `ori`), and scheme packs (`packs/`). Clean-machine install/launch/smoke/uninstall is verified by `scripts/verify_clean_windows_runtime.ps1`. Permanent public distribution links remain withheld until the PyMuPDF/AGPLv3 and A7 manual acceptance gates are closed.
+Both artifacts bundle the standalone `docuready_sidecar.exe`, Tesseract OCR runtime (`eng`, `osd`, `hin`, `ori`), and scheme packs (`packs/`). Clean-machine install/launch/smoke/uninstall is verified by `scripts/verify_clean_windows_runtime.ps1`. Permanent public distribution links remain withheld until the PyMuPDF/AGPLv3, A7 manual acceptance, and 24-document OCR benchmark gates are closed.
