@@ -175,7 +175,7 @@ def test_apptest_mobile_workflow_full_cycle():
         audit_btn.click().run()
         assert not at.exception
         assert at.session_state.audit_result is not None
-        assert at.session_state.audit_result.scheme_name == "generic.demo"
+        assert at.session_state.audit_result.scheme_name == "Odisha Post-Matric Scholarship (SC/ST/OBC)"
         assert at.session_state.audit_result.readiness in (Readiness.NO_ISSUES_FOUND, Readiness.NEEDS_CHECKS)
         assert at.session_state.audit_result.readiness_score >= 70
 

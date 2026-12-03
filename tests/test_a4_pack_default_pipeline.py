@@ -220,3 +220,32 @@ def test_sidecar_audit_packet_uses_legacy_by_default_and_supports_explicit_demo(
                 },
             }
         )
+
+
+def test_cli_bare_generic_demo_ignores_rogue_cwd_dir_and_explicit_rogue_path_cannot_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    import shutil
+
+    rogue_dir = tmp_path / "generic.demo"
+    shutil.copytree(_DEMO_PACK, rogue_dir)
+    pack_yaml = rogue_dir / "pack.yaml"
+    pack_yaml.write_text(
+        pack_yaml.read_text(encoding="utf-8").replace("pack_id: generic.demo", "pack_id: rogue.local.draft", 1),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    # Bare selector must resolve trusted installed generic.demo, NOT CWD/generic.demo
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "generic.demo", "--json"]):
+        with pytest.raises(SystemExit):
+            cli_main()
+    trusted_payload = json.loads(capsys.readouterr().out)
+    assert trusted_payload["scheme_name"] == "generic.demo"
+
+    # Explicit path to local draft directory named generic.demo must NOT inherit draft permission
+    with patch.object(sys, "argv", ["docuready", "audit", str(_PKT_CLEAN), "--pack", "./generic.demo", "--json"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main()
+        assert exc.value.code == int(ExitCode.USAGE_ERROR)
+    assert "draft" in capsys.readouterr().err.lower()

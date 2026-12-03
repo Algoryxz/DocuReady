@@ -169,12 +169,7 @@ class AuditPipeline:
         self.last_duplicate_report = None
         self.last_evidence_graph = None
         self.last_evidence_bundle = None
-        if packet_id is not None:
-            pid = packet_id
-        elif self.execution_mode == "legacy":
-            pid = os.path.basename(packet_dir)
-        else:
-            pid = f"pkt-{hashlib.sha256(os.path.abspath(packet_dir).encode('utf-8')).hexdigest()[:12]}"
+        pid = packet_id or f"pkt-{hashlib.sha256(os.path.abspath(packet_dir).encode('utf-8')).hexdigest()[:12]}"
         logger.info("Starting audit for packet_id=%s", pid)
 
         # Expected canonical filename stems or auto-detect

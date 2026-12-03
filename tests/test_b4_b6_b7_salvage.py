@@ -256,13 +256,28 @@ def test_gate4_and_gate5_replacement_retains_extra_files_and_atomic_publication(
     assert pipeline.last_evidence_bundle is None
 
 
-def test_legacy_mode_skips_evidence_overhead_and_preserves_packet_id(tmp_path: Path) -> None:
-    pkt_dir = tmp_path / "legacy_pkt_dir"
+def test_legacy_mode_skips_evidence_overhead_and_uses_opaque_packet_id(tmp_path: Path) -> None:
+    pkt_dir = tmp_path / "Aarav_Sharma_Case_9988"
     pkt_dir.mkdir()
     _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
     pipeline = AuditPipeline(use_legacy_validator=True, as_of=date(2026, 11, 16))
     res, _ = pipeline.load_and_audit_packet(str(pkt_dir))
-    assert res.packet_id == "legacy_pkt_dir"
+    assert res.packet_id.startswith("pkt-")
+    assert "Aarav_Sharma" not in res.packet_id
+    assert "9988" not in res.packet_id
+
+    from docuready.report.exporter import generate_readiness_summary_markdown
+    from docuready.report.redact import redact_audit_result_dict
+
+    redacted_json = json.dumps(redact_audit_result_dict(res.to_public_dict()))
+    redacted_md = generate_readiness_summary_markdown(res, redact=True)
+    assert "Aarav_Sharma" not in redacted_json
+    assert "Aarav_Sharma" not in redacted_md
+
+    # Explicit packet_id continues to be preserved
+    res_explicit, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="EXPLICIT_LEGACY")
+    assert res_explicit.packet_id == "EXPLICIT_LEGACY"
+
     assert not any(f.rule_id.startswith("RULE-DUP-") for f in res.findings)
     assert pipeline.last_duplicate_report is None
     assert pipeline.last_evidence_graph is None

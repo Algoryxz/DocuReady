@@ -195,15 +195,24 @@ def main():
         if pack_arg is not None:
             from docuready.rules.lint import lint_pack
             from docuready.rules.loader import PackLoadError, load_pack
+            from docuready.workflow import resolve_scheme_pack_dir
 
-            ocr_pack_path = Path(pack_arg).resolve()
-            if (not ocr_pack_path.exists() or not ocr_pack_path.is_dir()) and "/" not in pack_arg and "\\" not in pack_arg:
+            raw_selector = pack_arg.strip()
+            ocr_pack_path = None
+            is_bare_selector = (
+                bool(raw_selector)
+                and "/" not in raw_selector
+                and "\\" not in raw_selector
+                and not Path(raw_selector).is_absolute()
+            )
+            if is_bare_selector:
                 try:
-                    from docuready.workflow import resolve_scheme_pack_dir
-
-                    ocr_pack_path = resolve_scheme_pack_dir(pack_arg.strip())
+                    ocr_pack_path = resolve_scheme_pack_dir(raw_selector).resolve()
                 except (ValueError, FileNotFoundError):
-                    pass
+                    ocr_pack_path = None
+            if ocr_pack_path is None:
+                ocr_pack_path = Path(raw_selector).resolve()
+
             if not ocr_pack_path.exists() or not ocr_pack_path.is_dir():
                 print(
                     f"Error: OCR pack directory '{pack_arg}' not found.",
@@ -211,7 +220,12 @@ def main():
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
-            is_demo_opt_in = pack_arg.strip() == "generic.demo"
+            try:
+                trusted_demo_dir = resolve_scheme_pack_dir("generic.demo").resolve()
+            except (ValueError, FileNotFoundError):
+                trusted_demo_dir = None
+
+            is_demo_opt_in = trusted_demo_dir is not None and ocr_pack_path == trusted_demo_dir
             lint_res = lint_pack(ocr_pack_path, allow_draft=is_demo_opt_in)
             if not lint_res.is_valid:
                 err_details = "; ".join(str(e) for e in lint_res.errors)
@@ -229,6 +243,8 @@ def main():
                     file=sys.stderr,
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
+
+            is_demo_opt_in = is_demo_opt_in and loaded_pack.pack_id == "generic.demo"
 
         if args.legacy_validator:
             pipeline = AuditPipeline(use_legacy_validator=True)
