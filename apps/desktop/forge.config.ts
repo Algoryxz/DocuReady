@@ -11,7 +11,10 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
     extraResource: [
-      path.resolve(currentDir, "../../sidecar/dist/docuready_sidecar")
+      path.resolve(currentDir, "../../sidecar/dist/docuready_sidecar"),
+      path.resolve(currentDir, "../../LICENSE"),
+      path.resolve(currentDir, "../../NOTICE"),
+      path.resolve(currentDir, "../../THIRD_PARTY_LICENSES.md")
     ]
   },
   makers: [

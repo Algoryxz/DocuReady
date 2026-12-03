@@ -43,6 +43,10 @@ hidden_imports = [
 ] + collect_submodules("docuready")
 
 datas = collect_data_files("pymupdf")
+for notice_name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md"):
+    notice_path = repo_root / notice_name
+    if notice_path.is_file():
+        datas.append((str(notice_path), "."))
 binaries = []
 
 

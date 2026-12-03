@@ -25,7 +25,7 @@ Licensing & Third-Party Dependency Notices
    - Commercial / Hosted Deployers: Downstream integrators or cloud providers
      distributing DocuReady or running networked services may purchase a
      commercial MuPDF license from Artifex to eliminate copyleft obligations,
-     or switch to the pluggable permissive backend (pypdfium2 / PDFium).
+     or switch to the pluggable permissive backend — noting that PdfiumPageBackend.get_words() currently raises NotImplementedError and is NOT a production drop-in replacement today — or obtain qualified legal review regarding AGPLv3 obligations (process-boundary isolation and public Apache-2.0 source hosting do not by themselves avoid AGPLv3 obligations).
 
 3. Alternative Permissive Backend (PDFium / pypdfium2):
    DocuReady includes a pluggable backend abstraction (docuready.ingest.pdf_backend)
