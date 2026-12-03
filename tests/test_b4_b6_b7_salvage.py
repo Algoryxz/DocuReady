@@ -131,7 +131,7 @@ def test_b6_evidence_graph_unique_nodes_and_opaque_packet_id(tmp_path: Path) -> 
     person_dir = tmp_path / "Aarav Secret Person"
     person_dir.mkdir()
     p1 = _make_pdf(person_dir / "aadhaar.pdf", "Aadhaar\nName: Aarav Secret Person\nAadhaar: 9999 8888 7777")
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     result, docs = pipeline.load_and_audit_packet(str(person_dir))
 
     assert "Aarav" not in result.packet_id
@@ -157,7 +157,7 @@ def test_b7_audit_history_detachment_composite_diff_and_lineage(tmp_path: Path, 
     p1 = _make_pdf(tmp_path / "income_cert.pdf", "Income Certificate\nName: Canary Person\nIncome: 120000")
     p2 = _make_pdf(tmp_path / "income_cert_v2.pdf", "Income Certificate\nName: Canary Person\nIncome: 95000")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     res1, docs1 = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-b7")
     docs1[DocumentType.AADHAAR] = ExtractedDocument(doc_type=DocumentType.AADHAAR, file_path=str(p1))
 
@@ -230,7 +230,7 @@ def test_gate4_and_gate5_replacement_retains_extra_files_and_atomic_publication(
     res1 = _make_pdf(pkt_dir / "residence_cert.pdf", "Residence Certificate Old")
     res2 = _make_pdf(repl_dir / "residence_cert_v2.pdf", "Residence Certificate New")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     audit1, docs1 = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-g4")
     income_dup_ids_1 = {
         f.rule_id for f in audit1.findings if f.rule_id.startswith("RULE-DUP-") and "INCOME_CERT" in f.documents_involved
@@ -256,13 +256,28 @@ def test_gate4_and_gate5_replacement_retains_extra_files_and_atomic_publication(
     assert pipeline.last_evidence_bundle is None
 
 
-def test_legacy_mode_skips_evidence_overhead_and_preserves_packet_id(tmp_path: Path) -> None:
-    pkt_dir = tmp_path / "legacy_pkt_dir"
+def test_legacy_mode_skips_evidence_overhead_and_uses_opaque_packet_id(tmp_path: Path) -> None:
+    pkt_dir = tmp_path / "Aarav_Sharma_Case_9988"
     pkt_dir.mkdir()
     _make_pdf(pkt_dir / "income_cert.pdf", "Income Certificate\nIncome: 80000")
     pipeline = AuditPipeline(use_legacy_validator=True, as_of=date(2026, 11, 16))
     res, _ = pipeline.load_and_audit_packet(str(pkt_dir))
-    assert res.packet_id == "legacy_pkt_dir"
+    assert res.packet_id.startswith("pkt-")
+    assert "Aarav_Sharma" not in res.packet_id
+    assert "9988" not in res.packet_id
+
+    from docuready.report.exporter import generate_readiness_summary_markdown
+    from docuready.report.redact import redact_audit_result_dict
+
+    redacted_json = json.dumps(redact_audit_result_dict(res.to_public_dict()))
+    redacted_md = generate_readiness_summary_markdown(res, redact=True)
+    assert "Aarav_Sharma" not in redacted_json
+    assert "Aarav_Sharma" not in redacted_md
+
+    # Explicit packet_id continues to be preserved
+    res_explicit, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="EXPLICIT_LEGACY")
+    assert res_explicit.packet_id == "EXPLICIT_LEGACY"
+
     assert not any(f.rule_id.startswith("RULE-DUP-") for f in res.findings)
     assert pipeline.last_duplicate_report is None
     assert pipeline.last_evidence_graph is None
@@ -281,7 +296,7 @@ def test_second_pass_hardening_regressions(tmp_path: Path, monkeypatch: pytest.M
     d1 = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(p1))
     d2 = ExtractedDocument(doc_type=DocumentType.INCOME_CERT, file_path=str(p2))
     dup_rep = analyze_packet_duplicates([d1, d2], enable_visual=False)
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     res, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="pkt-12345678")
     graph_missing = build_evidence_graph(
         res,
@@ -403,7 +418,7 @@ def test_final_pass_replacement_history_and_graph_uid_edge_cases(tmp_path: Path)
     p_other = _make_pdf(pkt_dir / "residence_cert.pdf", "Residence Certificate\nDistrict: Khordha")
 
     # 1. Replacement-first ordering + duplicate-slot bookkeeping (no false RULE-SLOT-DUP)
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     d_orig = pipeline.extractor.extract_document(str(p_orig), expected_type=DocumentType.INCOME_CERT)
     d_extra = pipeline.extractor.extract_document(str(p_extra), expected_type=DocumentType.INCOME_CERT)
     d_other = pipeline.extractor.extract_document(str(p_other), expected_type=DocumentType.RESIDENCE_CERT)
@@ -467,7 +482,7 @@ def test_b7_audit_history_redacts_findings_snapshot(tmp_path: Path) -> None:
 
     p_inc = _make_pdf(tmp_path / "income_cert.pdf", "Income Certificate\nIncome: 80000")
     p_aad = _make_pdf(tmp_path / "ramesh_kumar_aadhaar.pdf", "Aadhaar\n2345 6789 0123")
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     res1, docs1 = pipeline.load_and_audit_packet(str(tmp_path), packet_id="pkt-pii")
 
     raw_public_1 = {

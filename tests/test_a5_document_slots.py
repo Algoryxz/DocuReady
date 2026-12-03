@@ -18,8 +18,8 @@ _SUBHADRA_PACK = _REPO_ROOT / "packs" / "odisha.subhadra"
 
 
 def test_generic_demo_slot_statuses_and_determinism():
-    p1 = AuditPipeline(as_of=date(2026, 11, 13))
-    p2 = AuditPipeline(as_of=date(2026, 11, 13))
+    p1 = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
+    p2 = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
 
     res1, _ = p1.load_and_audit_packet(str(_PKT_CLEAN), packet_id="A5_DEMO_1")
     res2, _ = p2.load_and_audit_packet(str(_PKT_CLEAN), packet_id="A5_DEMO_2")
@@ -35,7 +35,7 @@ def test_generic_demo_slot_statuses_and_determinism():
 
 
 def test_missing_required_slot_detected_and_never_satisfied():
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     res, _ = pipeline.load_and_audit_packet(str(_PKT_MISSING), packet_id="A5_MISSING")
     by_id = {s.slot_id: s for s in res.slot_statuses}
     assert by_id["caste_certificate"].required is True
@@ -66,7 +66,7 @@ def test_mismatched_vs_uncertain_and_unsupported_slots_distinguished(tmp_path: P
     shutil.copy(_PKT_CLEAN / "caste_cert.pdf", pkt_mismatch / "income_cert.pdf")
     shutil.copy(_PKT_CLEAN / "application_form.pdf", pkt_mismatch / "application_form.pdf")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     res_mis, _ = pipeline.load_and_audit_packet(str(pkt_mismatch), packet_id="A5_MISMATCH")
     by_id_mis = {s.slot_id: s for s in res_mis.slot_statuses}
     inc_slot = by_id_mis["income_certificate"]
@@ -112,7 +112,7 @@ def test_duplicate_slot_uploads_preserved_and_flagged(tmp_path: Path):
     shutil.copy(_PKT_CLEAN / "income_cert.pdf", pkt_dup / "income_cert_duplicate.pdf")
     shutil.copy(_PKT_CLEAN / "application_form.pdf", pkt_dup / "application_form.pdf")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 13))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 13), scheme_id="generic.demo")
     res, _ = pipeline.load_and_audit_packet(str(pkt_dup), packet_id="A5_DUP")
     by_id = {s.slot_id: s for s in res.slot_statuses}
     inc = by_id["income_certificate"]
@@ -137,6 +137,7 @@ def test_sidecar_exposes_canonical_slot_statuses(monkeypatch):
                 "packet_dir": str(_PKT_CLEAN),
                 "packet_id": "SIDECAR_A5",
                 "as_of": "2026-11-13",
+                "scheme_id": "generic.demo",
             },
         }
     )

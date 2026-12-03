@@ -117,6 +117,8 @@ In addition to programmatic rules, DocuReady supports declarative YAML-based Sch
 - **Closed Primitive Engine (`src/docuready/rules/engine.py`):** Evaluates rule logic through a sandboxed, Turing-incomplete DSL.
 - **Safe Loader & Schema (`src/docuready/rules/schema.py`, `src/docuready/rules/loader.py`):** Enforces strict types, parameter schemas, and statutory citations.
 - **Pack Linter CLI (`docuready-lint`):** Validates scheme pack definitions and sources before runtime execution.
+- **Explicit Demo Opt-In:** `packs/generic.demo/` (`status: draft`) requires explicit opt-in (`docuready audit <dir> --pack generic.demo` or `AuditPipeline(scheme_id="generic.demo")`); ordinary callers without an explicit pack selection retain legacy/default validation.
+- **CLI `--pack` Selector Contract:** Bare identifiers (e.g., `--pack generic.demo`) resolve strictly against installed schemes, verify that the loaded manifest `pack_id` matches the requested selector, and fail if unknown. `.`, `..`, and path-like selectors (with `/` or `\`, e.g., `--pack .`, `--pack ./my-pack`), as well as the path-only `--ocr-pack <path>`, are treated as filesystem pack directories. Arbitrary filesystem pack directories do not receive draft permission; a filesystem selector (`--pack <path>` or `--ocr-pack <path>`) resolving to the trusted installed `generic.demo` directory receives draft permission only when the loaded manifest declares `pack_id: generic.demo`.
 
 ---
 
@@ -324,6 +326,7 @@ npm --prefix apps/desktop run lint:types
 | **Golden Regression Baselines** | `tests/test_golden_baseline.py`, `tests/test_pack_golden_baseline.py` | Exact bit-for-bit parity across historical frozen snapshots with path canonicalization. |
 | **Deterministic Normalizers** | `tests/test_normalizer.py` | Verhoeff checksum algorithm, Indian date ambiguity, income and IFSC parsing. |
 | **Document Remediation** | `tests/test_replacement_rerun.py` | In-memory single-document replacement and re-audit validation. |
+| **Evidence Intelligence (B4/B6/B7)** | `tests/test_b4_b6_b7_salvage.py` | Ephemeral HMAC duplicate detection, PII-safe evidence graph, immutable redacted audit history, and pre-allocation PDF pixel budget. |
 | **UI Privacy & Isolation** | `tests/test_ui_privacy.py`, `tests/test_redaction_safe_logging.py` | Zero remote assets, PII masking in exports, safe logging, and temporary directory cleanup. |
 
 ---

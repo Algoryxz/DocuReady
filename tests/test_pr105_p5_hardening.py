@@ -115,7 +115,7 @@ def test_replace_document_and_reaudit_updates_duplicate_slot_filenames(tmp_path:
     rep_pdf = tmp_path / "income_cert_v2.pdf"
     shutil.copy2(pkt_dir / "income_cert.pdf", rep_pdf)
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     audit1, docs1 = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_DUP")
     inc_slot1 = next(s for s in audit1.slot_statuses if s.slot_id == "income_certificate")
     assert inc_slot1.state == "DUPLICATE"
@@ -157,7 +157,7 @@ def test_redact_exports_scrub_applicant_filenames_in_duplicate_messages_and_reas
     shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "Akriti_Lohani_income_2026.pdf")
     shutil.copy2(pkt_src / "income_cert.pdf", pkt_dir / "Smruti 9876543210.pdf")
 
-    pipeline = AuditPipeline(as_of=date(2026, 11, 16))
+    pipeline = AuditPipeline(as_of=date(2026, 11, 16), scheme_id="generic.demo")
     audit, _ = pipeline.load_and_audit_packet(str(pkt_dir), packet_id="PKT_PII_DUP")
 
     redacted_dict = redact_audit_result_dict(audit.to_public_dict(canonical=True))

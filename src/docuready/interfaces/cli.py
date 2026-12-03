@@ -132,7 +132,7 @@ def main():
     audit_parser.add_argument(
         "--pack",
         default=None,
-        help="Path to a scheme pack directory to execute (defaults to built-in generic.demo pack)",
+        help="Installed scheme ID (e.g. 'generic.demo') or explicit filesystem path (e.g. './my-pack', '.'); omit to use the legacy/default validator",
     )
     audit_parser.add_argument(
         "--ocr-pack",
@@ -191,11 +191,34 @@ def main():
 
         pack_arg = args.pack if args.pack is not None else args.ocr_pack
         loaded_pack = None
+        is_demo_opt_in = False
         if pack_arg is not None:
             from docuready.rules.lint import lint_pack
             from docuready.rules.loader import PackLoadError, load_pack
+            from docuready.workflow import resolve_scheme_pack_dir
 
-            ocr_pack_path = Path(pack_arg).resolve()
+            raw_selector = pack_arg.strip()
+            ocr_pack_path = None
+            is_bare_scheme_id = (
+                args.pack is not None
+                and bool(raw_selector)
+                and raw_selector not in (".", "..")
+                and "/" not in raw_selector
+                and "\\" not in raw_selector
+                and not Path(raw_selector).is_absolute()
+            )
+            if is_bare_scheme_id:
+                try:
+                    ocr_pack_path = resolve_scheme_pack_dir(raw_selector).resolve()
+                except (ValueError, FileNotFoundError) as exc:
+                    print(
+                        f"Error: Unknown scheme pack '{pack_arg}': {exc}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(int(ExitCode.USAGE_ERROR))
+            else:
+                ocr_pack_path = Path(raw_selector).resolve()
+
             if not ocr_pack_path.exists() or not ocr_pack_path.is_dir():
                 print(
                     f"Error: OCR pack directory '{pack_arg}' not found.",
@@ -203,7 +226,13 @@ def main():
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
-            lint_res = lint_pack(ocr_pack_path)
+            try:
+                trusted_demo_dir = resolve_scheme_pack_dir("generic.demo").resolve()
+            except (ValueError, FileNotFoundError):
+                trusted_demo_dir = None
+
+            is_demo_opt_in = trusted_demo_dir is not None and ocr_pack_path == trusted_demo_dir
+            lint_res = lint_pack(ocr_pack_path, allow_draft=is_demo_opt_in)
             if not lint_res.is_valid:
                 err_details = "; ".join(str(e) for e in lint_res.errors)
                 print(
@@ -221,10 +250,19 @@ def main():
                 )
                 sys.exit(int(ExitCode.USAGE_ERROR))
 
+            if is_bare_scheme_id and loaded_pack.pack_id != raw_selector:
+                print(
+                    f"Error: Scheme manifest pack_id '{loaded_pack.pack_id}' does not match requested scheme '{raw_selector}'.",
+                    file=sys.stderr,
+                )
+                sys.exit(int(ExitCode.USAGE_ERROR))
+
+            is_demo_opt_in = is_demo_opt_in and loaded_pack.pack_id == "generic.demo"
+
         if args.legacy_validator:
             pipeline = AuditPipeline(use_legacy_validator=True)
         elif loaded_pack is not None:
-            pipeline = AuditPipeline(pack_dir=ocr_pack_path)
+            pipeline = AuditPipeline(pack_dir=ocr_pack_path, allow_draft=is_demo_opt_in)
         else:
             pipeline = AuditPipeline()
         packet_path = Path(args.packet_dir).resolve()

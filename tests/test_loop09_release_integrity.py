@@ -230,7 +230,7 @@ def test_packaged_sidecar_end_to_end_audit(
 
 
 def test_packaged_sidecar_default_pack_engine(tmp_path: Path) -> None:
-    """Verifies that the packaged sidecar defaults to PackExecutionEngine (generic.demo) without legacy flags."""
+    """Verifies packaged sidecar explicit generic.demo opt-in and legacy default."""
     if not PACKAGED_SIDECAR.is_file():
         pytest.skip("Packaged sidecar binary missing")
 
@@ -275,6 +275,7 @@ def test_packaged_sidecar_default_pack_engine(tmp_path: Path) -> None:
                 "packet_dir": str(packet_dir),
                 "packet_id": packet_name,
                 "as_of": "2026-11-16",
+                "scheme_id": "generic.demo",
             },
         }
         stdout, stderr = proc.communicate(input=json.dumps(audit_req) + "\n", timeout=30)

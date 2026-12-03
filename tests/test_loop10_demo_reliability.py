@@ -34,7 +34,14 @@ DEMO_PACKETS = [
 ]
 
 
-def _run_audit(workspace_root: Path, packet_name: str, req_id: str, *, use_legacy_validator: bool) -> dict:
+def _run_audit(
+    workspace_root: Path,
+    packet_name: str,
+    req_id: str,
+    *,
+    use_legacy_validator: bool,
+    scheme_id: str | None = None,
+) -> dict:
     clean_env = {
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
         "PATH": r"C:\Windows\system32;C:\Windows",
@@ -63,6 +70,8 @@ def _run_audit(workspace_root: Path, packet_name: str, req_id: str, *, use_legac
     }
     if use_legacy_validator:
         params["use_legacy_validator"] = True
+    if scheme_id is not None:
+        params["scheme_id"] = scheme_id
     req = {
         "protocol": 1,
         "id": req_id,
@@ -279,7 +288,7 @@ def test_demo_performance_latency_budget(tmp_path: Path) -> None:
 
 
 def test_packaged_default_pack_engine_demo_contract(tmp_path: Path) -> None:
-    """Verifies that packaged sidecar default path uses PackExecutionEngine (generic.demo)."""
+    """Verifies that packaged sidecar explicit generic.demo opt-in executes PackExecutionEngine."""
     if not PACKAGED_SIDECAR.is_file():
         pytest.skip("Packaged sidecar binary missing")
 
@@ -293,7 +302,7 @@ def test_packaged_default_pack_engine_demo_contract(tmp_path: Path) -> None:
     for f in source_dir.glob("*.pdf"):
         shutil.copy(f, packet_dir / f.name)
 
-    audit = _run_audit(workspace_root, packet_name, "req-pack-default", use_legacy_validator=False)
+    audit = _run_audit(workspace_root, packet_name, "req-pack-default", use_legacy_validator=False, scheme_id="generic.demo")
     assert audit["scheme_name"] == "generic.demo"
     assert audit["overall_status"] == "NEEDS_CHECKS"
     assert audit["readiness_score"] == 70
