@@ -21,7 +21,7 @@
 
 - **Limitation:** `gh` CLI is unauthenticated in the agent environment, so CI artifact `docuready-windows-qualification-105` (`800 MB`, run [47188378399](https://github.com/Algoryxz/DocuReady/actions/runs/47188378399)) could not be downloaded locally. Packaging configuration (`apps/desktop/forge.config.ts` and `sidecar/docuready_sidecar.spec`) was reviewed, but actual `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` contents were not independently inspected.
 - **Required Owner Action Before Public Binary Release:**
-  1. Download `docuready-windows-qualification-105` to `D:` using authenticated GitHub access (`gh run download 47188378399 -n docuready-windows-qualification-105 -D D:\DocuReady-Release`), or — if the 14-day CI artifact has expired or Option C removes PyMuPDF and rebuilds packages — rerun `Windows desktop release qualification` on `main` and download the newly qualified artifact.
+  1. Download `docuready-windows-qualification-105` to `D:` using authenticated GitHub access (`gh run download 47188378399 -n docuready-windows-qualification-105 -D D:\DocuReady-Release`), or — if the 14-day CI artifact has expired or Option C removes PyMuPDF and rebuilds packages — rerun `Windows desktop release qualification` on a `main` commit whose `CI Tests` (Python `3.11`–`3.14`) have also passed, and download the newly qualified artifact.
   2. Inspect both `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` to confirm `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md` are present and accessible.
   3. Generate `SHA256SUMS.txt` from the actual verified files (`Get-FileHash ... -Algorithm SHA256`).
 
