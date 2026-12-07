@@ -1,8 +1,8 @@
 # DocuReady 2.0 — Status Tracker
 
-**Last Updated:** 4 December 2026
-**Previous Baseline SHA:** `30d2cd5672fd7d3172399b0010c9684e5b1dfa82` (PR #106)
-**Updated `origin/main` SHA:** `5e13a606de7cd771636076eda5ff116951e6ee27` (PR #107)
+**Last Updated:** 7 December 2026
+**Previous Baseline SHA:** `5e13a606de7cd771636076eda5ff116951e6ee27` (PR #107)
+**Updated `origin/main` SHA:** `2e57496409b915037b62f2f030849a84526c5a99` (PR #108)
 **Historical Gate Status:** See [../STATUS.md](../STATUS.md) for Loop 1–47 / Gate G0–G5 records.
 
 ---
@@ -36,5 +36,7 @@
 
 ## Release & Licensing Gates
 
-- **Windows Qualification Artifacts:** Existing GitHub Actions qualification artifacts are temporary CI outputs, not a permanent public release.
-- **Distribution & Licensing Gate:** **OPEN** — AGPLv3/PyMuPDF/MuPDF (`pymupdf==2.1`) distribution clearance (`LICENSING_DECISION.md`) requires a qualified licensing review of third-party license obligations, corresponding-source, and notice requirements before public distribution. No legal clearance is claimed.
+- **Windows Qualification Artifacts:** Existing GitHub Actions qualification artifacts (`docuready-windows-qualification-105`, `800 MB`, run `47188378399`) are temporary CI outputs, not a permanent public release; actual installer/ZIP contents require authenticated inspection before publishing `SHA256SUMS.txt`.
+- **A7 Interactive Acceptance:** **`OWNER_WAIVED_FOR_INITIAL_RELEASE`** (`NOT_RUN` — waived by project owner from blocking initial release; runbook & `scripts/verify_a7_evidence.py` preserved).
+- **24-Document Paired OCR Benchmark:** **`OWNER_DEFERRED_FOR_INITIAL_RELEASE`** (`NOT_RUN` — deferred by project owner from initial release; `OCR_BENCHMARK_DATASET_SPEC.md`, `scripts/generate_real_ocr_provenance.py`, and `scripts/run_real_ocr_benchmark.py` preserved).
+- **Distribution & Licensing Gate:** **`LEGAL APPROVAL REQUIRED`** (`BLOCKED_EXTERNAL`) — AGPLv3/PyMuPDF/MuPDF (`pymupdf==2.1`) distribution clearance (`LICENSING_DECISION.md`, `OWNER_DECISIONS_REQUIRED.md`) requires qualified legal review and owner selection of Option A, B, or C before public distribution. No legal clearance is claimed.
