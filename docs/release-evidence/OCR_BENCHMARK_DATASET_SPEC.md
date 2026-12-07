@@ -16,15 +16,25 @@
 |---|---|
 | **Document Count & Language Coverage** | 24 paired documents total: 8 English (`eng`), 8 Hindi (`hin`), 8 Odia (`ori`), pairing degraded real-world scans/camera captures with clean reference text/scans |
 | **Accepted Formats** | `PDF` (rasterized/scanned), `PNG`, or `TIFF` at >= 150 DPI |
-| **Ground-Truth Structure** | Per-document UTF-8 JSON containing `document_id`, `language` (`eng`\|`hin`\|`ori`), `doc_type`, `expected_text`, `expected_fields` (`applicant_name`, `dob`, `certificate_no`, `annual_income`, `caste_category`, `percentage`), and `sha256` |
-| **Provenance & Integrity Manifest** | Generated via `research/loop12_audit/generate_dataset_provenance.py` recording `file_size_bytes` (strict integer) and `sha256` for every input |
+| **Ground-Truth Structure** | Per-document UTF-8 JSON array entries containing `document_id`, `relative_path`, `language` (`eng`\|`hin`\|`ori`), `doc_type`, `expected_text`, `expected_fields` (JSON object), `source`, and `license` |
+| **Provenance & Integrity Manifest** | Generated via `scripts/generate_real_ocr_provenance.py` (`provenance_kind: "EXTERNAL_REAL_CORPUS"`), recording `document_id`, `relative_path`, `source`, `license`, `file_size_bytes`, `sha256`, and `ground_truth_record` — kept strictly separate from synthetic `research/loop12_audit/loop12_dataset_provenance.json` |
 | **Consent, Licensing & PII** | Documented contributor/institution consent or open dataset license; zero unconsented real applicant PII; stored locally only (never committed to public Git if restricted) |
-| **Metrics & Thresholds** | Established CER, WER, and field-extraction accuracy computed without lowering thresholds |
+| **Metrics & Thresholds (Not Yet Ratified)** | The runner computes CER, WER, and field accuracy (`thresholds_ratified: false`). **No CER, WER, or field-accuracy thresholds are currently ratified** in the repository (`docs/RELEASE_VERSION_STRATEGY.md`); the project owner must define and ratify numerical pass/fail thresholds before this benchmark can be evaluated as a release gate. |
 
-## 3. Exact Benchmark Invocation
+## 3. Exact Provenance & Benchmark Invocation
 ```powershell
 $env:TESSDATA_PREFIX = "<path-to-tessdata-with-eng-hin-ori-osd>"
-python research/loop12_audit/generate_dataset_provenance.py
-python research/loop12_audit/corrected_benchmark_runner.py
-python -m pytest tests/test_loop12_benchmark_integrity.py tests/test_loop14_multilingual_ocr.py tests/test_t4_2_indic_ocr_corpus.py -q
+python scripts/generate_real_ocr_provenance.py `
+  --corpus-dir <path-to-24-doc-corpus> `
+  --ground-truth <path-to-ground-truth.json> `
+  --output <path-to-real-provenance.json>
+
+python scripts/run_real_ocr_benchmark.py `
+  --corpus-dir <path-to-24-doc-corpus> `
+  --ground-truth <path-to-ground-truth.json> `
+  --provenance-output <path-to-real-provenance.json> `
+  --output <path-to-real-benchmark-results.json>
 ```
+
+> [!NOTE]
+> `research/loop12_audit/generate_dataset_provenance.py` and `research/loop12_audit/corrected_benchmark_runner.py` operate strictly on fixed synthetic Loop 11 manifests and must **not** be used to represent external real-world corpus provenance or accuracy.

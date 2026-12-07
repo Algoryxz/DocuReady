@@ -29,13 +29,13 @@ This document consolidates every remaining gate that cannot be completed autonom
 
 ---
 
-## 3. 24-Document Paired Real-World OCR Accuracy Benchmark (`BLOCKED_EXTERNAL`)
+## 3. 24-Document Paired Real-World OCR Accuracy Benchmark & Threshold Ratification (`BLOCKED_EXTERNAL`)
 
-- **Blocker:** While synthetic multilingual OCR (`eng`, `hin`, `ori`) passes in CI and locally with bundled `tessdata`, the **24-document paired real-world OCR accuracy benchmark** (`docs/07-DOCUREADY-2.0/STATUS.md`) is not present in the repository.
-- **Required Owner Action:** Provide the authorized 24-document paired corpus, ground truth, and provenance per [docs/release-evidence/OCR_BENCHMARK_DATASET_SPEC.md](docs/release-evidence/OCR_BENCHMARK_DATASET_SPEC.md) and execute the benchmark harness before claiming real-world OCR accuracy validation.
+- **Blocker:** While synthetic multilingual OCR (`eng`, `hin`, `ori`) passes in CI and locally with bundled `tessdata`, the **24-document paired real-world OCR accuracy benchmark** (`docs/07-DOCUREADY-2.0/STATUS.md`) is not present in the repository, and **no CER, WER, or field-accuracy release thresholds have been ratified** (`docs/RELEASE_VERSION_STRATEGY.md`).
+- **Required Owner Action:** Provide the authorized 24-document paired corpus, ground truth, and provenance per [docs/release-evidence/OCR_BENCHMARK_DATASET_SPEC.md](docs/release-evidence/OCR_BENCHMARK_DATASET_SPEC.md), ratify numerical CER/WER/field-accuracy thresholds, and execute `scripts/generate_real_ocr_provenance.py` and `scripts/run_real_ocr_benchmark.py` before claiming real-world OCR accuracy validation.
 
 ---
 
-## 4. Public Binary Distribution & Checksums (`BLOCKED_EXTERNAL`)
+## 4. Public Binary Distribution, Artifact Inspection & Checksums (`BLOCKED_EXTERNAL`)
 
-- **Blocker:** Public download links on `site/index.html` and permanent `SHA256SUMS.txt` publication must remain withheld until Items 1, 2, and 3 above are resolved.
+- **Blocker:** Actual `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` contents (including bundled `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md`) have not been independently inspected outside CI configuration review (`docuready-windows-qualification-105` requires authenticated GitHub download). Public download links on `site/index.html` and permanent `SHA256SUMS.txt` publication must remain withheld until Items 1, 2, 3, and artifact inspection are resolved.
