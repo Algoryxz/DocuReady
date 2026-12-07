@@ -1,8 +1,8 @@
 # DocuReady 2.0 — Status Tracker
 
-**Last Updated:** 4 December 2026
-**Previous Baseline SHA:** `30d2cd5672fd7d3172399b0010c9684e5b1dfa82` (PR #106)
-**Updated `origin/main` SHA:** `5e13a606de7cd771636076eda5ff116951e6ee27` (PR #107)
+**Last Updated:** 7 December 2026
+**Previous Baseline SHA:** `5e13a606de7cd771636076eda5ff116951e6ee27` (PR #107)
+**Updated `origin/main` SHA:** `2e57496409b915037b62f2f030849a84526c5a99` (PR #108)
 **Historical Gate Status:** See [../STATUS.md](../STATUS.md) for Loop 1–47 / Gate G0–G5 records.
 
 ---

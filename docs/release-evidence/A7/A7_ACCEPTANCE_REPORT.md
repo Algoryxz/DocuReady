@@ -1,9 +1,10 @@
 # A7 Live Electron Windows Acceptance Report
 
 **Repository:** `Algoryxz/DocuReady`  
-**Branch / HEAD:** `main` (`5e13a606de7cd771636076eda5ff116951e6ee27`, PR #107 merged)  
-**Target Release Candidate:** Post-merge Windows CI artifact `docuready-windows-qualification-102` (`839,134,780` bytes, run [47177942347](https://github.com/Algoryxz/DocuReady/actions/runs/47177942347), containing `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip`). *(Note: previously inspected local `apps/desktop/out/DocuReady-win32-x64/DocuReady.exe`, SHA-256 `44DBAA7AFC0C3E20D8DBEDA742AFDCB89C38F3072B51FD759FC519AA3640D662`, was built from pre-policy commit `865e03c` and must NOT be represented as the current post-merge release candidate.)*  
+**Branch / HEAD:** `main` (`2e57496409b915037b62f2f030849a84526c5a99`, PR #108 merged)  
+**Target Release Candidate:** Post-merge Windows CI artifact `docuready-windows-qualification-105` (`800 MB`, run [47188378399](https://github.com/Algoryxz/DocuReady/actions/runs/47188378399), containing `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip`). *(Note: previously inspected local `apps/desktop/out/DocuReady-win32-x64/DocuReady.exe`, SHA-256 `44DBAA7AFC0C3E20D8DBEDA742AFDCB89C38F3072B51FD759FC519AA3640D662`, was built from pre-policy commit `865e03c` and must NOT be represented as the current post-merge release candidate.)*  
 **Evidence Directory:** `docs/release-evidence/A7/`  
+**Evidence Validator:** `python scripts/verify_a7_evidence.py`  
 **Overall A7 Live GUI Verdict:** **`NOT RUN — MANUAL WINDOWS SESSION REQUIRED`** *(interactive Windows desktop session unavailable to the agent; detached/background GUI runs failed to obtain a visible window)*
 
 ---
@@ -36,7 +37,7 @@ Run the following steps in a **logged-in interactive Windows desktop session** u
 
 1. **Prepare synthetic PDFs** (e.g., `aadhaar_v1.pdf`, `income_cert_v1.pdf`, `income_cert_v2.pdf`, and a multi-page complex synthetic PDF for cancellation) with fictional details (e.g., `Aarav Test Sharma`, `9999 8888 7777`).
 2. **Launch & Inspect (Step 1):**
-   - Download and extract/install the post-merge Windows CI release candidate (`docuready-windows-qualification-102` from run [47177942347](https://github.com/Algoryxz/DocuReady/actions/runs/47177942347)), or build from current `main` (`5e13a60`), and launch `DocuReady.exe`. Do **not** use the pre-policy `865e03c` local executable.
+   - Download and extract/install the post-merge Windows CI release candidate (`docuready-windows-qualification-105` from run [47188378399](https://github.com/Algoryxz/DocuReady/actions/runs/47188378399)), or build from current `main` (`2e57496`), and launch `DocuReady.exe`. Do **not** use the pre-policy `865e03c` local executable.
    - Confirm the `DocuReady — Document Readiness Linter` window renders.
    - Open Diagnostics / check the sidebar footer (`Python Engine Online · v0.1.0 · Python 3.14.7 · pymupdf`) and save screenshot `docs/release-evidence/A7/01_launch.png`.
 3. **Upload & Initial Audit (Step 2):**
@@ -65,4 +66,4 @@ Run the following steps in a **logged-in interactive Windows desktop session** u
 9. **Clean Shutdown & Restart (Step 8):**
    - Close `DocuReady.exe`, verify no orphaned `docuready_sidecar.exe` process remains running, and relaunch `DocuReady.exe` to confirm a clean initial state (`NO APPLICATION`, 0 documents). Save screenshot `docs/release-evidence/A7/07_restart_clean.png`.
 
-**Pass/Fail Criteria:** All 8 steps must pass with all 7 screenshots and both exported reports (`report_a7.json`, `report_a7.md`) saved under `docs/release-evidence/A7/`, zero raw synthetic PII in exports, and zero orphaned sidecar processes on exit.
+**Pass/Fail Criteria:** All 8 steps must pass with all 7 screenshots and both exported reports (`report_a7.json`, `report_a7.md`) saved under `docs/release-evidence/A7/`, zero raw synthetic PII in exports, zero orphaned sidecar processes on exit, and `python scripts/verify_a7_evidence.py` exiting `0`.
