@@ -316,6 +316,73 @@ def test_real_ocr_provenance_and_benchmark_runner(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Unsupported input format"):
         evaluate_real_corpus(corpus_dir, txt_gt, extractor=fake_extractor)
 
+    # Malformed PDF must be recorded as CORRUPTED without aborting the run
+    corrupt_pdf = corpus_dir / "corrupt.pdf"
+    corrupt_pdf.write_bytes(b"%PDF-1.4\n%corrupt_garbage")
+    corrupt_gt = tmp_path / "corrupt_gt.json"
+    corrupt_gt.write_text(
+        json.dumps(
+            [
+                {
+                    "document_id": "REAL_CORRUPT_01",
+                    "relative_path": "corrupt.pdf",
+                    "language": "eng",
+                    "doc_type": "INCOME_CERT",
+                    "expected_text": "Annual Income 120000",
+                    "expected_fields": {},
+                    "source": "Owner Batch",
+                    "license": "Owner Consent",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    corrupt_report = evaluate_real_corpus(corpus_dir, corrupt_gt, extractor=fake_extractor)
+    assert corrupt_report["documents"][0]["status"] == "CORRUPTED"
+    assert "REAL_CORRUPT_01" in corrupt_report["degraded_or_failed_documents"]
+
+    # Multi-page PDF where page 1 is UNREADABLE and page 2 is EXTRACTED must retain UNREADABLE
+    multi_pdf = corpus_dir / "multi.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Page 1")
+        pdf.new_page().insert_text((72, 72), "Page 2")
+        pdf.save(str(multi_pdf))
+    multi_gt = tmp_path / "multi_gt.json"
+    multi_gt.write_text(
+        json.dumps(
+            [
+                {
+                    "document_id": "REAL_MULTI_01",
+                    "relative_path": "multi.pdf",
+                    "language": "eng",
+                    "doc_type": "INCOME_CERT",
+                    "expected_text": "Page 1\nPage 2",
+                    "expected_fields": {},
+                    "source": "Owner Batch",
+                    "license": "Owner Consent",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    call_idx = {"n": 0}
+
+    def _multi_extract(path, expected_type=None, ocr_langs=None):
+        call_idx["n"] += 1
+        status = "UNREADABLE" if call_idx["n"] == 1 else "EXTRACTED"
+        return ExtractedDocument(
+            doc_type=expected_type or DocumentType.INCOME_CERT,
+            file_path=path,
+            raw_text=f"Page {call_idx['n']}",
+            fields={},
+            status=status,
+            extraction_method="LOCAL_OCR",
+        )
+
+    multi_report = evaluate_real_corpus(corpus_dir, multi_gt, extractor=SimpleNamespace(extract_document=_multi_extract))
+    assert multi_report["documents"][0]["status"] == "UNREADABLE"
+    assert "REAL_MULTI_01" in multi_report["degraded_or_failed_documents"]
+
     # Missing file or path traversal must fail
     bad_gt = tmp_path / "bad_gt.json"
     bad_gt.write_text(

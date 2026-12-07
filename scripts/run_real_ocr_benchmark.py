@@ -110,41 +110,67 @@ def _extract_via_ocr_route(
         page_texts: List[str] = []
         merged_fields: Dict[str, ExtractedField] = {}
         last_method = ExtractionMethod.LOCAL_OCR.value
-        last_status = "EXTRACTED"
+        page_statuses: List[str] = []
 
-        with pymupdf.open(str(input_path)) as pdf_doc:
-            if len(pdf_doc) == 0:
-                return ExtractedDocument(
-                    doc_type=doc_type or DocumentType.APPLICATION_FORM,
-                    file_path=str(input_path),
-                    raw_text="",
-                    status="UNREADABLE",
-                    extraction_method=ExtractionMethod.UNEXTRACTED.value,
-                )
-            for idx, page in enumerate(pdf_doc):
-                pix = page.get_pixmap(dpi=300)
-                page_png = Path(tmp_dir) / f"page_{idx + 1}.png"
-                pix.save(str(page_png))
-                page_res = doc_extractor.extract_document(
-                    str(page_png),
-                    expected_type=doc_type,
-                    ocr_langs=[lang],
-                )
-                if page_res.extraction_method == ExtractionMethod.NATIVE_VECTOR.value:
-                    raise RuntimeError(f"OCR benchmark received NATIVE_VECTOR route for rasterized {page_png.name}")
-                last_method = page_res.extraction_method or ExtractionMethod.LOCAL_OCR.value
-                last_status = page_res.status
-                if page_res.raw_text:
-                    page_texts.append(page_res.raw_text)
-                for k, v in page_res.fields.items():
-                    merged_fields.setdefault(k, v)
+        try:
+            with pymupdf.open(str(input_path)) as pdf_doc:
+                if len(pdf_doc) == 0:
+                    return ExtractedDocument(
+                        doc_type=doc_type or DocumentType.APPLICATION_FORM,
+                        file_path=str(input_path),
+                        raw_text="",
+                        status="UNREADABLE",
+                        extraction_method=ExtractionMethod.UNEXTRACTED.value,
+                    )
+                for idx, page in enumerate(pdf_doc):
+                    pix = page.get_pixmap(dpi=300)
+                    page_png = Path(tmp_dir) / f"page_{idx + 1}.png"
+                    pix.save(str(page_png))
+                    page_res = doc_extractor.extract_document(
+                        str(page_png),
+                        expected_type=doc_type,
+                        ocr_langs=[lang],
+                    )
+                    if page_res.extraction_method == ExtractionMethod.NATIVE_VECTOR.value:
+                        raise RuntimeError(f"OCR benchmark received NATIVE_VECTOR route for rasterized {page_png.name}")
+                    last_method = page_res.extraction_method or ExtractionMethod.LOCAL_OCR.value
+                    page_statuses.append(page_res.status)
+                    if page_res.raw_text:
+                        page_texts.append(page_res.raw_text)
+                    for k, v in page_res.fields.items():
+                        merged_fields.setdefault(k, v)
+        except RuntimeError as exc:
+            if "NATIVE_VECTOR" in str(exc):
+                raise
+            return ExtractedDocument(
+                doc_type=doc_type or DocumentType.APPLICATION_FORM,
+                file_path=str(input_path),
+                raw_text="",
+                status="CORRUPTED",
+                extraction_method=ExtractionMethod.UNEXTRACTED.value,
+            )
+        except Exception:
+            return ExtractedDocument(
+                doc_type=doc_type or DocumentType.APPLICATION_FORM,
+                file_path=str(input_path),
+                raw_text="",
+                status="CORRUPTED",
+                extraction_method=ExtractionMethod.UNEXTRACTED.value,
+            )
+
+        if "CORRUPTED" in page_statuses:
+            agg_status = "CORRUPTED"
+        elif "UNREADABLE" in page_statuses:
+            agg_status = "UNREADABLE"
+        else:
+            agg_status = page_statuses[-1] if page_statuses else "EXTRACTED"
 
         return ExtractedDocument(
             doc_type=doc_type or DocumentType.APPLICATION_FORM,
             file_path=str(input_path),
             raw_text="\n".join(page_texts),
             fields=merged_fields,
-            status=last_status,
+            status=agg_status,
             extraction_method=last_method,
         )
 

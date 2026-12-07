@@ -19,7 +19,7 @@ For the initial release scope, the project owner explicitly authorized:
 
 Public binary distribution remains **BLOCKED** until **both** remaining external release conditions are satisfied:
 1. **PyMuPDF / AGPLv3 Legal Approval (`LEGAL APPROVAL REQUIRED` / `BLOCKED_EXTERNAL`):** Owner and qualified legal counsel must select and document Option A (Artifex OEM license), Option B (AGPLv3 combined distribution), or Option C (PDFium parity migration).
-2. **Authenticated Artifact & Notice Inspection (`BLOCKED_EXTERNAL`):** Actual `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` packages (from CI artifact `docuready-windows-qualification-105`) must be downloaded via authenticated GitHub access, inspected to verify bundled `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md`, and hashed into `SHA256SUMS.txt`.
+2. **Authenticated Artifact & Notice Inspection (`BLOCKED_EXTERNAL`):** Actual `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` packages (from CI artifact `docuready-windows-qualification-105`, or from a fresh `Windows desktop release qualification` run if expired or if Option C removes PyMuPDF and rebuilds packages) must be downloaded via authenticated GitHub access, inspected to verify bundled `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md`, and hashed into `SHA256SUMS.txt`.
 
 ---
 
