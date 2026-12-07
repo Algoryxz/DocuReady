@@ -5,7 +5,7 @@
 **Target Release Candidate:** Post-merge Windows CI artifact `docuready-windows-qualification-105` (`800 MB`, run [47188378399](https://github.com/Algoryxz/DocuReady/actions/runs/47188378399), containing `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip`). *(Note: previously inspected local `apps/desktop/out/DocuReady-win32-x64/DocuReady.exe`, SHA-256 `44DBAA7AFC0C3E20D8DBEDA742AFDCB89C38F3072B51FD759FC519AA3640D662`, was built from pre-policy commit `865e03c` and must NOT be represented as the current post-merge release candidate.)*  
 **Evidence Directory:** `docs/release-evidence/A7/`  
 **Evidence Validator:** `python scripts/verify_a7_evidence.py`  
-**Overall A7 Live GUI Verdict:** **`NOT RUN — MANUAL WINDOWS SESSION REQUIRED`** *(interactive Windows desktop session unavailable to the agent; detached/background GUI runs failed to obtain a visible window)*
+**Overall A7 Live GUI Verdict:** **`OWNER_WAIVED_FOR_INITIAL_RELEASE`** *(Status: `NOT_RUN` — interactive Windows desktop session unavailable to the agent; explicitly waived by the project owner from blocking the initial release. This waiver is NOT a test pass; zero screenshots or exported reports exist, and this runbook is preserved for future acceptance.)*
 
 ---
 

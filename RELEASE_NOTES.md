@@ -1,10 +1,12 @@
 # DocuReady `0.1.0` — Release Notes (Engineering Qualification Baseline)
 
-**Baseline Commit (`main`):** `2e57496409b915037b62f2f030849a84526c5a99` (PR #108 merged)  
+**Baseline Commit (`main`):** `2e57496409b915037b62f2f030849a84526c5a99` (PR #108 merged; PR #109 final closeout)  
 **Release Status:** **ENGINEERING QUALIFIED — PUBLIC DISTRIBUTION BLOCKED**
 
 > [!WARNING]
-> **Not a Public Binary Release:** Public distribution of packaged Windows binaries remains **BLOCKED** pending (1) qualified legal/owner resolution of PyMuPDF (`pymupdf==2.1`, AGPLv3) obligations, (2) live interactive Windows A7 acceptance (`NOT RUN — MANUAL WINDOWS SESSION REQUIRED`), and (3) the 24-document paired real-world OCR accuracy benchmark (`BLOCKED_EXTERNAL`).
+> **Not a Public Binary Release:** Public distribution of packaged Windows binaries remains **BLOCKED** pending (1) qualified legal/owner resolution of PyMuPDF (`pymupdf==2.1`, AGPLv3) obligations (`LEGAL APPROVAL REQUIRED`), and (2) authenticated download & independent inspection of `DocuReady-0.1.0-Setup.exe` and `DocuReady-win32-x64-0.1.0.zip` notices and SHA-256 checksums (`BLOCKED_EXTERNAL`).
+>
+> **Owner-Authorized Initial-Release Exceptions:** A7 live interactive Windows acceptance is `OWNER_WAIVED_FOR_INITIAL_RELEASE` (`NOT_RUN`, not a test pass), and the 24-document paired real-world OCR accuracy benchmark + threshold ratification is `OWNER_DEFERRED_FOR_INITIAL_RELEASE` (`NOT_RUN`).
 
 ## What Changed in PRs #105–#108
 - **PR #105 (`865e03c`):** Consolidated DocuReady 2.0 desktop/sidecar/backend (A1–A7 Phases 1–3, A8 formal contracts, Indic extraction/normalization, PyInstaller Windows sidecar & Squirrel/ZIP qualification).

@@ -182,8 +182,9 @@ def test_real_ocr_provenance_and_benchmark_runner(tmp_path: Path) -> None:
             doc_type=expected_type or DocumentType.INCOME_CERT,
             file_path=path,
             raw_text="Annual Income 120000",
-            fields={"annual_income": ExtractedField(field_name="annual_income", raw_value="120000", normalized_value="120000")},
+            fields={"annual_income": ExtractedField(field_name="annual_income", raw_value="₹1,20,000", normalized_value=120000.0)},
             status="EXTRACTED",
+            extraction_method="LOCAL_OCR",
         )
     )
     report = evaluate_real_corpus(corpus_dir, gt_path, extractor=fake_extractor)
@@ -193,7 +194,127 @@ def test_real_ocr_provenance_and_benchmark_runner(tmp_path: Path) -> None:
     assert report["aggregate"]["count"] == 1
     assert report["aggregate"]["mean_cer"] == 0.0
     assert report["aggregate"]["mean_field_accuracy"] == 1.0
+    assert report["documents"][0]["extraction_method"] == "LOCAL_OCR"
     assert "eng" in report["per_language"]
+
+    # Substring mismatch ("1200000" vs "120000") and missing extracted field must get 0 field_accuracy
+    mismatch_extractor = SimpleNamespace(
+        extract_document=lambda path, expected_type=None, ocr_langs=None: ExtractedDocument(
+            doc_type=expected_type or DocumentType.INCOME_CERT,
+            file_path=path,
+            raw_text="Annual Income 120000",
+            fields={"annual_income": ExtractedField(field_name="annual_income", raw_value="1200000", normalized_value=1200000.0)},
+            status="EXTRACTED",
+            extraction_method="LOCAL_OCR",
+        )
+    )
+    mismatch_report = evaluate_real_corpus(corpus_dir, gt_path, extractor=mismatch_extractor)
+    assert mismatch_report["aggregate"]["mean_field_accuracy"] == 0.0
+    assert mismatch_report["aggregate"]["mean_raw_text_presence_rate"] == 1.0
+
+    missing_field_extractor = SimpleNamespace(
+        extract_document=lambda path, expected_type=None, ocr_langs=None: ExtractedDocument(
+            doc_type=expected_type or DocumentType.INCOME_CERT,
+            file_path=path,
+            raw_text="Annual Income 120000",
+            fields={},
+            status="EXTRACTED",
+            extraction_method="LOCAL_OCR",
+        )
+    )
+    missing_report = evaluate_real_corpus(corpus_dir, gt_path, extractor=missing_field_extractor)
+    assert missing_report["aggregate"]["mean_field_accuracy"] == 0.0
+    assert missing_report["aggregate"]["mean_raw_text_presence_rate"] == 1.0
+
+    # Empty expected_text with nonempty extracted text must preserve 1.0 CER/WER
+    empty_gt = tmp_path / "empty_gt.json"
+    empty_gt.write_text(
+        json.dumps(
+            [
+                {
+                    "document_id": "REAL_EMPTY_01",
+                    "relative_path": "eng_01.png",
+                    "language": "eng",
+                    "doc_type": "INCOME_CERT",
+                    "expected_text": "",
+                    "expected_fields": {},
+                    "source": "Owner Batch",
+                    "license": "Owner Consent",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    empty_report = evaluate_real_corpus(corpus_dir, empty_gt, extractor=fake_extractor)
+    assert empty_report["aggregate"]["mean_cer"] == 1.0
+    assert empty_report["aggregate"]["mean_wer"] == 1.0
+
+    # PDF input must be rasterized to PNG before calling extractor (never scored as NATIVE_VECTOR)
+    import pymupdf
+
+    pdf_path = corpus_dir / "native_layer.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 72), "Annual Income 120000")
+        pdf.save(str(pdf_path))
+    pdf_gt = tmp_path / "pdf_gt.json"
+    pdf_gt.write_text(
+        json.dumps(
+            [
+                {
+                    "document_id": "REAL_PDF_01",
+                    "relative_path": "native_layer.pdf",
+                    "language": "eng",
+                    "doc_type": "INCOME_CERT",
+                    "expected_text": "Annual Income 120000",
+                    "expected_fields": {},
+                    "source": "Owner Batch",
+                    "license": "Owner Consent",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    seen_paths: list[str] = []
+
+    def _spy_extract(path, expected_type=None, ocr_langs=None):
+        seen_paths.append(path)
+        return ExtractedDocument(
+            doc_type=expected_type or DocumentType.INCOME_CERT,
+            file_path=path,
+            raw_text="Annual Income 120000",
+            fields={},
+            status="EXTRACTED",
+            extraction_method="LOCAL_OCR",
+        )
+
+    pdf_report = evaluate_real_corpus(corpus_dir, pdf_gt, extractor=SimpleNamespace(extract_document=_spy_extract))
+    assert seen_paths and seen_paths[0].endswith(".png")
+    assert pdf_report["documents"][0]["extraction_method"] == "LOCAL_OCR"
+
+    # Unsupported format must fail
+    bad_ext = corpus_dir / "notes.txt"
+    bad_ext.write_text("hello", encoding="utf-8")
+    txt_gt = tmp_path / "txt_gt.json"
+    txt_gt.write_text(
+        json.dumps(
+            [
+                {
+                    "document_id": "REAL_TXT_01",
+                    "relative_path": "notes.txt",
+                    "language": "eng",
+                    "doc_type": "INCOME_CERT",
+                    "expected_text": "hello",
+                    "expected_fields": {},
+                    "source": "Owner Batch",
+                    "license": "Owner Consent",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unsupported input format"):
+        evaluate_real_corpus(corpus_dir, txt_gt, extractor=fake_extractor)
 
     # Missing file or path traversal must fail
     bad_gt = tmp_path / "bad_gt.json"

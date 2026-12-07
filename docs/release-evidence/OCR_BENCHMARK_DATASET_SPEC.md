@@ -1,7 +1,10 @@
 # DocuReady — 24-Document Paired OCR Accuracy Benchmark Intake Specification
 
-**Gate Status:** `BLOCKED_EXTERNAL` (`NOT RUN`)  
+**Gate Status:** `OWNER_DEFERRED_FOR_INITIAL_RELEASE` (`NOT_RUN` / `BLOCKED_EXTERNAL` for real-world accuracy claims)  
 **Repository Baseline:** `main` @ `2e57496409b915037b62f2f030849a84526c5a99`
+
+> [!NOTE]
+> The project owner explicitly deferred the 24-document paired real-world OCR benchmark and numerical threshold ratification from blocking the initial release (`OWNER_DEFERRED_FOR_INITIAL_RELEASE`). This deferral does **not** establish real-world OCR accuracy; synthetic multilingual OCR tests remain evidence of their own scope only.
 
 ## 1. Current Verification Summary
 - **Multilingual OCR Smoke & Synthetic Verification (`PASS`):**

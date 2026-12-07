@@ -1,9 +1,10 @@
 """Run OCR accuracy benchmark on an owner-supplied real-world paired corpus.
 
 Reads an external corpus directory and ground-truth JSON (using document_id,
-expected_text, expected_fields, language, source, and license), evaluates real
-documents, and emits a clearly labeled EXTERNAL_REAL_CORPUS_BENCHMARK report
-separate from synthetic Loop 11/12 results.
+expected_text, expected_fields, language, source, and license), forces the OCR
+extraction route (rasterizing PDFs so native vector text layers cannot be
+scored as OCR accuracy), and emits a clearly labeled
+EXTERNAL_REAL_CORPUS_BENCHMARK report separate from synthetic Loop 11/12 data.
 """
 
 from __future__ import annotations
@@ -11,9 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List
+
+import pymupdf
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -21,10 +25,18 @@ if str(_REPO_ROOT) not in sys.path:
 if str(_REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src"))
 
-from docuready.domain.models import DocumentType
+from docuready.domain.enums import ExtractionMethod
+from docuready.domain.models import DocumentType, ExtractedDocument, ExtractedField
 from docuready.ingest.extractor import DocumentExtractor
+from docuready.normalize.normalizer import (
+    normalize_cert_number,
+    normalize_income,
+    parse_and_normalize_date,
+)
 from research.loop12_audit.reference_scorer import compute_cer_reference, compute_wer_reference
 from scripts.generate_real_ocr_provenance import _resolve_corpus_file, build_real_provenance
+
+_SUPPORTED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 
 def _coerce_doc_type(raw_doc_type: str) -> DocumentType | None:
@@ -32,6 +44,109 @@ def _coerce_doc_type(raw_doc_type: str) -> DocumentType | None:
         return DocumentType(raw_doc_type)
     except ValueError:
         return None
+
+
+def _normalize_text_token(value: Any) -> str:
+    return " ".join(str(value).strip().casefold().split())
+
+
+def _fields_match(field_key: str, expected_val: Any, extracted_field: ExtractedField | None) -> bool:
+    """Compare expected field against the corresponding extracted field using field-specific normalization."""
+    if extracted_field is None:
+        return False
+
+    ext_candidate = extracted_field.normalized_value if extracted_field.normalized_value is not None else extracted_field.raw_value
+    if ext_candidate is None:
+        return False
+
+    key_lower = field_key.strip().lower()
+    if key_lower in ("annual_income", "income"):
+        exp_num = normalize_income(expected_val)
+        ext_num = normalize_income(ext_candidate)
+        if exp_num is not None and ext_num is not None:
+            return exp_num == ext_num
+        return False
+
+    if key_lower in ("dob", "issue_date", "date_of_birth"):
+        exp_date, _, _ = parse_and_normalize_date(expected_val)
+        ext_date, _, _ = parse_and_normalize_date(ext_candidate)
+        if exp_date is not None and ext_date is not None:
+            return exp_date == ext_date
+        return False
+
+    if "cert" in key_lower and ("no" in key_lower or "num" in key_lower):
+        exp_cert = normalize_cert_number(str(expected_val))
+        ext_cert = normalize_cert_number(str(ext_candidate))
+        return bool(exp_cert) and exp_cert == ext_cert
+
+    return _normalize_text_token(expected_val) == _normalize_text_token(ext_candidate)
+
+
+def _extract_via_ocr_route(
+    input_path: Path,
+    doc_extractor: DocumentExtractor,
+    doc_type: DocumentType | None,
+    lang: str,
+) -> ExtractedDocument:
+    """Run extraction strictly via OCR/image inputs so native PDF text layers are never scored as OCR."""
+    ext = input_path.suffix.lower()
+    if ext not in _SUPPORTED_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported input format {ext!r} for {input_path.name}; supported: {sorted(_SUPPORTED_EXTENSIONS)}"
+        )
+
+    if ext != ".pdf":
+        extracted = doc_extractor.extract_document(
+            str(input_path),
+            expected_type=doc_type,
+            ocr_langs=[lang],
+        )
+        if extracted.extraction_method == ExtractionMethod.NATIVE_VECTOR.value:
+            raise RuntimeError(f"OCR benchmark received NATIVE_VECTOR route for image {input_path.name}")
+        return extracted
+
+    # Rasterize every PDF page to PNG so DocumentExtractor cannot use NATIVE_VECTOR.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        page_texts: List[str] = []
+        merged_fields: Dict[str, ExtractedField] = {}
+        last_method = ExtractionMethod.LOCAL_OCR.value
+        last_status = "EXTRACTED"
+
+        with pymupdf.open(str(input_path)) as pdf_doc:
+            if len(pdf_doc) == 0:
+                return ExtractedDocument(
+                    doc_type=doc_type or DocumentType.APPLICATION_FORM,
+                    file_path=str(input_path),
+                    raw_text="",
+                    status="UNREADABLE",
+                    extraction_method=ExtractionMethod.UNEXTRACTED.value,
+                )
+            for idx, page in enumerate(pdf_doc):
+                pix = page.get_pixmap(dpi=300)
+                page_png = Path(tmp_dir) / f"page_{idx + 1}.png"
+                pix.save(str(page_png))
+                page_res = doc_extractor.extract_document(
+                    str(page_png),
+                    expected_type=doc_type,
+                    ocr_langs=[lang],
+                )
+                if page_res.extraction_method == ExtractionMethod.NATIVE_VECTOR.value:
+                    raise RuntimeError(f"OCR benchmark received NATIVE_VECTOR route for rasterized {page_png.name}")
+                last_method = page_res.extraction_method or ExtractionMethod.LOCAL_OCR.value
+                last_status = page_res.status
+                if page_res.raw_text:
+                    page_texts.append(page_res.raw_text)
+                for k, v in page_res.fields.items():
+                    merged_fields.setdefault(k, v)
+
+        return ExtractedDocument(
+            doc_type=doc_type or DocumentType.APPLICATION_FORM,
+            file_path=str(input_path),
+            raw_text="\n".join(page_texts),
+            fields=merged_fields,
+            status=last_status,
+            extraction_method=last_method,
+        )
 
 
 def evaluate_real_corpus(
@@ -54,32 +169,37 @@ def evaluate_real_corpus(
         expected_text = gt_rec["expected_text"]
         expected_fields = gt_rec["expected_fields"]
 
-        extracted = doc_extractor.extract_document(
-            str(input_path),
-            expected_type=_coerce_doc_type(rec["doc_type"]),
-            ocr_langs=[lang],
+        extracted = _extract_via_ocr_route(
+            input_path=input_path,
+            doc_extractor=doc_extractor,
+            doc_type=_coerce_doc_type(rec["doc_type"]),
+            lang=lang,
         )
         hyp_text = extracted.raw_text or ""
-        cer = compute_cer_reference(expected_text, hyp_text) if expected_text else 0.0
-        wer = compute_wer_reference(expected_text, hyp_text) if expected_text else 0.0
+        cer = compute_cer_reference(expected_text, hyp_text)
+        wer = compute_wer_reference(expected_text, hyp_text)
 
         matched_fields = 0
+        raw_text_present = 0
         for field_key, field_val in expected_fields.items():
-            ext_field = extracted.fields.get(field_key)
-            ext_val = str(ext_field.normalized_value or ext_field.raw_value or "") if ext_field else ""
-            if str(field_val).strip().lower() in ext_val.strip().lower() or str(field_val).strip().lower() in hyp_text.lower():
+            if _fields_match(field_key, field_val, extracted.fields.get(field_key)):
                 matched_fields += 1
+            if _normalize_text_token(field_val) in _normalize_text_token(hyp_text):
+                raw_text_present += 1
         field_acc = round(matched_fields / len(expected_fields), 4) if expected_fields else 1.0
+        raw_presence = round(raw_text_present / len(expected_fields), 4) if expected_fields else 1.0
 
         entry = {
             "document_id": doc_id,
             "language": lang,
             "doc_type": rec["doc_type"],
             "sha256": rec["sha256"],
+            "extraction_method": extracted.extraction_method,
             "status": extracted.status,
             "cer": cer,
             "wer": wer,
             "field_accuracy": field_acc,
+            "raw_text_presence_rate": raw_presence,
         }
         per_document.append(entry)
         by_lang[lang].append(entry)
@@ -93,6 +213,7 @@ def evaluate_real_corpus(
             "mean_cer": round(sum(i["cer"] for i in items) / n, 4) if n else 0.0,
             "mean_wer": round(sum(i["wer"] for i in items) / n, 4) if n else 0.0,
             "mean_field_accuracy": round(sum(i["field_accuracy"] for i in items) / n, 4) if n else 0.0,
+            "mean_raw_text_presence_rate": round(sum(i["raw_text_presence_rate"] for i in items) / n, 4) if n else 0.0,
         }
 
     return {
